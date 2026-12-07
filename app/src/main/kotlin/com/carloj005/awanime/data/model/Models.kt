@@ -1,6 +1,7 @@
 package com.carloj005.awanime.data.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import java.util.Locale
 
 const val HISTORY_COMPLETION_PERCENT = 90L
@@ -179,6 +180,8 @@ data class AnimeItem(
     val latestVideoId: String? = null,
     val hasSubVariant: Boolean = true,
     val hasDubVariant: Boolean = false,
+    @Transient val subReleasedEpisodes: Int = 0,
+    @Transient val dubReleasedEpisodes: Int = 0,
 ) {
     val uniqueKey: String get() = "${id}_${if (isDub) "ita" else "sub"}"
 
@@ -253,9 +256,13 @@ data class WatchHistoryEntry(
     val isAtLatestEpisode: Boolean = false,
     val hiddenFromContinueWatching: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
+    val newEpisodeDetectedAt: Long = 0L,
     val episodesProgress: Map<String, EpisodeProgress> = emptyMap(),
 ) {
     val uniqueKey: String get() = anime.uniqueKey
+
+    val continueWatchingSortKey: Long
+        get() = maxOf(updatedAt, newEpisodeDetectedAt)
 
     val progressFraction: Float
         get() = when {
@@ -276,11 +283,7 @@ data class WatchHistoryEntry(
             val epInt = currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull()
             val knownReleased = anime.releasedEpisodes.takeIf { it > 0 }
             val knownTotal = anime.totalEpisodes?.takeIf { it > 0 }
-            val effectiveLatest = when {
-                knownReleased != null && knownTotal != null -> minOf(knownReleased, knownTotal)
-                knownReleased != null -> knownReleased
-                else -> knownTotal
-            }
+            val effectiveLatest = knownReleased ?: knownTotal
             if (epInt != null && effectiveLatest != null && epInt >= effectiveLatest) return true
             if (anime.type.equals("Movie", ignoreCase = true) && epInt == 1) return true
             return false
@@ -288,6 +291,16 @@ data class WatchHistoryEntry(
 
     val shouldShowInContinueWatching: Boolean
         get() = !hiddenFromContinueWatching && !isCaughtUp
+
+    val hasFreshNewEpisode: Boolean
+        get() = completed && !isCaughtUp && newEpisodeDetectedAt > 0L
+
+    val nextAvailableEpisodeLabel: String?
+        get() {
+            if (!completed || isCaughtUp) return null
+            val epInt = currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() ?: return null
+            return (epInt + 1).toString()
+        }
 }
 
 data class ResumeTarget(

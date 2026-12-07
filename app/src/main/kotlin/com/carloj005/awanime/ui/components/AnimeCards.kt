@@ -455,21 +455,31 @@ fun ContinueWatchingCard(
                     }
                 }
 
-                val statusText = if (entry.completed) {
-                    "Ep. ${entry.currentEpisodeNum} ✓"
-                } else {
-                    "Ep. ${entry.currentEpisodeNum} • ${formatTimeMs(entry.progressMs)}"
+                val nextEpLabel = entry.nextAvailableEpisodeLabel
+                val statusText = when {
+                    entry.hasFreshNewEpisode && nextEpLabel != null -> "Nuovo • Ep. $nextEpLabel"
+                    entry.hasFreshNewEpisode -> "Nuovo episodio"
+                    entry.completed && nextEpLabel != null -> "Prossimo: Ep. $nextEpLabel"
+                    entry.completed -> "Ep. ${entry.currentEpisodeNum} ✓"
+                    else -> "Ep. ${entry.currentEpisodeNum} • ${formatTimeMs(entry.progressMs)}"
                 }
+                val statusBg = when {
+                    entry.hasFreshNewEpisode -> cs.primary
+                    entry.completed -> BadgeGreen
+                    else -> Color(0xCC000000)
+                }
+                val statusFg = if (entry.hasFreshNewEpisode) cs.onPrimary else Color.White
                 BadgePill(
                     text = statusText,
-                    backgroundColor = if (entry.completed) BadgeGreen else Color(0xCC000000),
+                    backgroundColor = statusBg,
+                    contentColor = statusFg,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 10.dp, bottom = 10.dp),
                 )
 
                 LinearProgressIndicator(
-                    progress = { entry.progressFraction },
+                    progress = { if (entry.hasFreshNewEpisode) 0f else entry.progressFraction },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()

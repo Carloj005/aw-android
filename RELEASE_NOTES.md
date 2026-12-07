@@ -3,6 +3,16 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.4.6
+
+✨ Novità
+• Ricerca nella Libreria: nuova barra di ricerca nella scheda Libreria per trovare subito qualsiasi anime in Cronologia e Preferiti, anche usando sigle, generi o con piccoli errori di battitura.
+• Badge "Nuovo" su "Continua a guardare": quando esce un nuovo episodio di un anime in corso che stai seguendo, la scheda sale subito in prima posizione in Home con il numero del nuovo episodio pronto da guardare.
+
+🛠️ Correzioni
+• Risolto il problema dei nuovi episodi settimanali (come Tougen Anki) che non ricomparivano in Home in "Continua a guardare" dopo l'uscita, sia in versione SUB che in italiano.
+• L'app ora controlla automaticamente il calendario settimanale all'avvio e quando la riapri dallo sfondo, così i nuovi episodi compaiono senza dover aggiornare manualmente.
+
 ## v1.4.5
 
 🛠️ Correzioni

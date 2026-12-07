@@ -1,6 +1,7 @@
 package com.carloj005.awanime.data.storage
 
 import com.carloj005.awanime.data.model.AnimeItem
+import com.carloj005.awanime.data.model.CalendarDayGroup
 import com.carloj005.awanime.data.model.EpisodeProgress
 import com.carloj005.awanime.data.model.HISTORY_COMPLETION_PERCENT
 import com.carloj005.awanime.data.model.WatchHistoryEntry
@@ -72,6 +73,7 @@ class HistoryRepository(
                 isAtLatestEpisode = completed && isAtLatestEpisode,
                 hiddenFromContinueWatching = false,
                 updatedAt = now,
+                newEpisodeDetectedAt = 0L,
                 episodesProgress = mergedEps,
             )
 
@@ -91,15 +93,18 @@ class HistoryRepository(
         lastEpisodeNum: String? = null,
         authoritative: Boolean = false,
         hasEpisodeZero: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
     ) {
         if (availableEpisodes <= 0 && lastEpisodeNum.isNullOrBlank()) return
         val existing = getEntry(uniqueKey) ?: return
 
         val curEpInt = existing.currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull()
         val lastEpInt = lastEpisodeNum?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull()
-        // Prefer the actual final episode number over list size so Episode 0 / .5 recaps never inflate max episode
+        // Prefer the actual final episode number over list size so Episode 0 / .5 recaps never inflate max episode.
+        // For non-authoritative feeds, never let a stale older episode number mask a higher availableEpisodes count.
         val observedLatestNum = when {
-            lastEpInt != null && lastEpInt > 0 -> lastEpInt
+            authoritative && lastEpInt != null && lastEpInt > 0 -> lastEpInt
+            !authoritative && lastEpInt != null && lastEpInt > 0 -> maxOf(lastEpInt, availableEpisodes)
             hasEpisodeZero && availableEpisodes > 1 -> availableEpisodes - 1
             else -> availableEpisodes
         }
@@ -113,7 +118,8 @@ class HistoryRepository(
         }
 
         val isExactLastMatch = !lastEpisodeNum.isNullOrBlank() &&
-            existing.currentEpisodeNum.trim() == lastEpisodeNum.trim()
+            existing.currentEpisodeNum.trim() == lastEpisodeNum.trim() &&
+            (authoritative || curEpInt == null || effectiveKnown <= curEpInt)
         val hasNewerEpisode = !isExactLastMatch && curEpInt != null && effectiveKnown > curEpInt
         val isAtFinalEpisode = existing.completed && (
             isExactLastMatch || (curEpInt != null && effectiveKnown > 0 && curEpInt >= effectiveKnown)
@@ -125,12 +131,23 @@ class HistoryRepository(
             else -> existing.isAtLatestEpisode
         }
 
+        val newlyReleased = existing.completed && hasNewerEpisode && (
+            existing.isCaughtUp ||
+                (existing.anime.releasedEpisodes > 0 && effectiveKnown > existing.anime.releasedEpisodes)
+            )
+        val nextNewEpisodeDetectedAt = when {
+            !existing.completed || nextAtLatest -> 0L
+            newlyReleased -> maxOf(existing.newEpisodeDetectedAt, nowMs)
+            else -> existing.newEpisodeDetectedAt
+        }
+
         val shouldBackfillEpZero = authoritative && hasEpisodeZero && isAtFinalEpisode &&
             existing.episodesProgress["0"]?.completed != true &&
             existing.episodesProgress["1"]?.completed == true
 
         if (effectiveKnown == existing.anime.releasedEpisodes &&
             nextAtLatest == existing.isAtLatestEpisode &&
+            nextNewEpisodeDetectedAt == existing.newEpisodeDetectedAt &&
             !shouldBackfillEpZero
         ) {
             return
@@ -161,11 +178,78 @@ class HistoryRepository(
                     entry.copy(
                         anime = entry.anime.copy(releasedEpisodes = effectiveKnown),
                         isAtLatestEpisode = nextAtLatest,
+                        newEpisodeDetectedAt = nextNewEpisodeDetectedAt,
                         episodesProgress = updatedEps,
                     )
                 }
             }
         }
+    }
+
+    /**
+     * Aggregates maximum known episode counts across live feeds (Home latest-episodes, weekly
+     * calendar, and detail probes) for both SUB and ITA variants before syncing each history entry
+     * once. Returns the set of all observed uniqueKeys so callers can identify unmatched ongoing anime.
+     */
+    fun syncAvailabilityFromFeeds(
+        animeItems: List<AnimeItem> = emptyList(),
+        calendarDays: List<CalendarDayGroup> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): Set<String> {
+        data class ObservedCount(val available: Int, val latestNum: String?)
+
+        val maxByKey = LinkedHashMap<String, ObservedCount>()
+        fun record(key: String, available: Int, epLabel: String?) {
+            val epInt = epLabel?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull() ?: 0
+            val count = maxOf(available, epInt)
+            if (count <= 0) return
+            val prev = maxByKey[key]
+            if (prev == null || count > prev.available || (count == prev.available && prev.latestNum.isNullOrBlank() && !epLabel.isNullOrBlank())) {
+                maxByKey[key] = ObservedCount(
+                    available = count,
+                    latestNum = if (epInt >= count) epLabel else prev?.takeIf { it.available == count }?.latestNum,
+                )
+            }
+        }
+
+        fun recordAnime(anime: AnimeItem, explicitEpLabel: String? = null) {
+            if (anime.id.isBlank()) return
+            record(anime.uniqueKey, anime.releasedEpisodes, explicitEpLabel ?: anime.latestEpisodeNum)
+            if (anime.subReleasedEpisodes > 0) {
+                record(
+                    key = "${anime.id}_sub",
+                    available = anime.subReleasedEpisodes,
+                    epLabel = if (!anime.isDub) (explicitEpLabel ?: anime.latestEpisodeNum) else null,
+                )
+            }
+            if (anime.dubReleasedEpisodes > 0) {
+                record(
+                    key = "${anime.id}_ita",
+                    available = anime.dubReleasedEpisodes,
+                    epLabel = if (anime.isDub) (explicitEpLabel ?: anime.latestEpisodeNum) else null,
+                )
+            }
+        }
+
+        for (item in animeItems) {
+            recordAnime(item)
+        }
+        for (day in calendarDays) {
+            for (entry in day.entries) {
+                recordAnime(entry.anime, explicitEpLabel = entry.airedEpisodeNumber)
+            }
+        }
+
+        for ((key, obs) in maxByKey) {
+            syncKnownEpisodeAvailability(
+                uniqueKey = key,
+                availableEpisodes = obs.available,
+                lastEpisodeNum = obs.latestNum,
+                authoritative = false,
+                nowMs = nowMs,
+            )
+        }
+        return maxByKey.keys
     }
 
     fun hideFromContinueWatching(uniqueKey: String) {
@@ -213,10 +297,17 @@ class HistoryRepository(
                     val fallbackAnime = if (primary === inc) prev.anime else inc.anime
                     val shouldHide = inc.hiddenFromContinueWatching ||
                         (prev.hiddenFromContinueWatching && prev.updatedAt >= inc.updatedAt)
+                    val mergedAnime = mergeRichAnimeMetadata(primary.anime, fallbackAnime)
+                    val mergedDetectedAt = if (primary.isCaughtUp) {
+                        0L
+                    } else {
+                        maxOf(prev.newEpisodeDetectedAt, inc.newEpisodeDetectedAt)
+                    }
                     byKey[inc.uniqueKey] = primary.copy(
-                        anime = mergeRichAnimeMetadata(primary.anime, fallbackAnime),
+                        anime = mergedAnime,
                         hiddenFromContinueWatching = shouldHide,
                         updatedAt = maxOf(prev.updatedAt, inc.updatedAt),
+                        newEpisodeDetectedAt = mergedDetectedAt,
                         episodesProgress = mergedEps,
                     )
                 }

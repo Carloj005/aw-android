@@ -269,6 +269,7 @@ class FavoriteEpisodeNotificationManager(
         }
 
         // 4. Targeted detail probe for ongoing monitored anime not matched above
+        val probedDetails = mutableListOf<AnimeItem>()
         var probes = 0
         for (anime in monitoredAnime) {
             if (probes >= MAX_DIRECT_DETAIL_PROBES) break
@@ -277,12 +278,21 @@ class FavoriteEpisodeNotificationManager(
             probes++
             val fresh = runCatchingCancellable { client.getAnimeDetails(anime.id, anime.isDub) }.getOrNull()
             if (fresh != null && fresh.releasedEpisodes > 0) {
+                probedDetails.add(fresh)
                 snapshots[anime.uniqueKey] = EpisodeSnapshot(
                     releasedCount = fresh.releasedEpisodes,
                     latestEpisodeLabel = fresh.releasedEpisodes.toString(),
                 )
             }
         }
+
+        // Keep Watch History in sync with newly observed episodes so Home "Continua a guardare"
+        // automatically surfaces ongoing anime as soon as a new episode drops.
+        historyRepo.syncAvailabilityFromFeeds(
+            animeItems = latestItems + probedDetails,
+            calendarDays = calendarGroups,
+        )
+        historyRepo.flush()
 
         val (alerts, updatedBaseline) = FavoriteEpisodeUpdateDetector.detectNewEpisodes(
             favorites = monitoredAnime,

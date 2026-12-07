@@ -4,6 +4,14 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.4.6 — Fix Nuovi Episodi in "Continua a guardare" & Ricerca nella Libreria (Issues #8, #9)
+- **Fix nuovi episodi settimanali in Home "Continua a guardare" (Issue #8)**:
+  - `AppViewModel.loadHome` attende ora `historyRepo.awaitLoaded()` prima del sync, scarica in parallelo anche `/api/calendar` (scaldando subito la tab *Uscite*), sincronizza entrambe le varianti `SUB` e `ITA` esposte da `variants` (anche quando il calendario ha una sola voce `isDub=false`, come *Tougen Anki*), effettua un controllo leggero sugli ongoing non presenti nel feed e aggiorna silenziosamente su `ON_RESUME` dopo 15 minuti di inattività.
+  - `HistoryRepository.syncKnownEpisodeAvailability` e `syncAvailabilityFromFeeds` impediscono a episodi più vecchi nello stesso feed di nascondere nuovamente l'anime, tracciano `newEpisodeDetectedAt` (senza alterare `updatedAt`) e promuovono subito i nuovi episodi in cima al carosello Home (esteso a 20 card) con badge dedicato `Nuovo • Ep. X`; sincronizzazione attiva anche dal worker notifiche in background.
+- **Ricerca nella Libreria (Issue #9)**:
+  - Nuova barra di ricerca Material 3 nella tab **Libreria** (`HistoryScreen`) con filtro live simultaneo su **Cronologia** e **Preferiti**, conteggi dinamici sulle tab, salto rapido all'altra sezione se i risultati sono lì e stato preservato tornando dalla scheda anime.
+  - Motore `SearchUtils.filterLibraryItems` con supporto a normalizzazione Unicode (`×` → `x`), sigle (`aot`, `jjk`, `sbr`, `sololeveling`…), generi, tag lingua (`ita`/`sub`) e tolleranza ai refusi fuzzy.
+
 ## Novità v1.4.5 — Fix Auto-Riparazione Episodi Usciti, Episodio 0 & Simbolo `×`
 - **Auto-riparazione episodi usciti (`Steel Ball Run` & anime in corso)**: `HistoryRepository.syncKnownEpisodeAvailability` e `mergeRichAnimeMetadata` correggono ora i contatori `releasedEpisodes` precedentemente sovrascritti da `totalEpisodes` (es. `11 → 10` su *Steel Ball Run*), nascondendo subito all'avvio gli anime in corso già in pari.
 - **Supporto Episodio `0` (es. *High School DxD Hero* `0..12`)**: `syncKnownEpisodeAvailability` confronta `lastEpisodeNum` anziché `episodes.size` (evitando falsi "nuovo episodio" su serie con Ep. `0`/`.5`), segna automaticamente l'Episodio `0` come completato sulle stagioni finite sia in importazione Suite TV che aprendo la scheda anime.

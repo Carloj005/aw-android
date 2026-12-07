@@ -23,6 +23,7 @@ import com.carloj005.awanime.data.integrations.ResolvedSuiteTvTarget
 import com.carloj005.awanime.data.integrations.SuiteTvImportedShow
 import com.carloj005.awanime.data.integrations.SuiteTvIntegration
 import com.carloj005.awanime.data.model.AnimeItem
+import com.carloj005.awanime.data.model.AnimeStatus
 import com.carloj005.awanime.data.model.AppBackupData
 import com.carloj005.awanime.data.model.AppSettings
 import com.carloj005.awanime.data.model.CalendarDayGroup
@@ -179,6 +180,9 @@ class AppViewModel(
         private const val MAX_BACKUP_IMPORT_BYTES = 10 * 1024 * 1024 // 10 MB anti-OOM/ANR cap
         private const val MAX_SUITETV_IMPORT_BYTES = 20 * 1024 * 1024 // 20 MB cap for Suite TV .zip archives
         private const val MAX_SUITETV_IMPORT_GROUPS = 250
+        private const val HOME_STALE_REFRESH_MS = 15L * 60_000L
+        private const val MAX_ONGOING_CAUGHT_UP_PROBES = 5
+        private const val ONGOING_PROBE_DELAY_MS = 300L
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
@@ -221,6 +225,9 @@ class AppViewModel(
     private var playbackLaunchJob: Job? = null
     private var updateJob: Job? = null
     private var favoriteCheckJob: Job? = null
+    private var ongoingProbeJob: Job? = null
+    private var lastHomeSyncAtMs: Long = 0L
+    private var hasProbedOngoingThisSession: Boolean = false
 
     private val _homeState = MutableStateFlow(HomeUiState())
     val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
@@ -363,10 +370,13 @@ class AppViewModel(
                 val nextSeason = SequelTracker.findNextSeason(resolvedAnime, related)
                 savedStateHandle[KEY_SAVED_DETAIL_TITLE] = resolvedAnime.title
                 savedStateHandle[KEY_SAVED_DETAIL_DUB] = resolvedAnime.isDub
+                historyRepo.awaitLoaded()
                 historyRepo.syncKnownEpisodeAvailability(
                     uniqueKey = resolvedAnime.uniqueKey,
                     availableEpisodes = eps.size,
                     lastEpisodeNum = eps.lastOrNull()?.number,
+                    authoritative = true,
+                    hasEpisodeZero = eps.any { it.number.trim() == "0" },
                 )
                 _detailState.value = DetailUiState(
                     anime = resolvedAnime,
@@ -390,7 +400,11 @@ class AppViewModel(
         }
     }
 
-    fun loadHome(filter: LatestFilter = _homeState.value.selectedFilter, forceRefresh: Boolean = false) {
+    fun loadHome(
+        filter: LatestFilter = _homeState.value.selectedFilter,
+        forceRefresh: Boolean = false,
+        silent: Boolean = false,
+    ) {
         homeJob?.cancel()
         val cached = if (!forceRefresh) homeCache[filter] else null
         if (cached != null) {
@@ -407,34 +421,68 @@ class AppViewModel(
             return
         }
 
-        _homeState.update {
-            it.copy(
-                selectedFilter = filter,
-                isLoading = it.items.isEmpty() || !forceRefresh,
-                isRefreshing = forceRefresh && it.items.isNotEmpty(),
-                error = null,
-            )
+        if (!silent) {
+            _homeState.update {
+                it.copy(
+                    selectedFilter = filter,
+                    isLoading = it.items.isEmpty() || !forceRefresh,
+                    isRefreshing = forceRefresh && it.items.isNotEmpty(),
+                    error = null,
+                )
+            }
         }
+        val shouldFetchCalendar = forceRefresh || !_calendarState.value.hasLoaded
         homeJob = viewModelScope.launch {
             runCatchingCancellable {
-                val list = client.getLatestEpisodes(filter)
-                val carousel = runCatchingCancellable { client.getHomeCarousel(forceRefresh = forceRefresh) }
-                    .getOrDefault(emptyList())
-                list to carousel
-            }.onSuccess { (list, carousel) ->
+                coroutineScope {
+                    val latestDeferred = async { client.getLatestEpisodes(filter) }
+                    val carouselDeferred = async {
+                        runCatchingCancellable { client.getHomeCarousel(forceRefresh = forceRefresh) }
+                            .getOrDefault(emptyList())
+                    }
+                    val calendarDeferred = async {
+                        if (shouldFetchCalendar) {
+                            runCatchingCancellable { client.getWeeklyCalendar() }
+                                .getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    Triple(
+                        latestDeferred.await(),
+                        carouselDeferred.await(),
+                        calendarDeferred.await(),
+                    )
+                }
+            }.onSuccess { (list, carousel, calendarDays) ->
                 homeCache[filter] = list
-                for (item in list) {
-                    val latestInt = item.latestEpisodeNum?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull() ?: 0
-                    val avail = maxOf(item.releasedEpisodes, latestInt)
-                    if (avail > 0) {
-                        historyRepo.syncKnownEpisodeAvailability(
-                            uniqueKey = item.uniqueKey,
-                            availableEpisodes = avail,
-                            lastEpisodeNum = item.latestEpisodeNum,
+                lastHomeSyncAtMs = System.currentTimeMillis()
+                historyRepo.awaitLoaded()
+                val effectiveCalendarDays = calendarDays.ifEmpty { _calendarState.value.days }
+                val seenKeys = historyRepo.syncAvailabilityFromFeeds(
+                    animeItems = list + carousel,
+                    calendarDays = effectiveCalendarDays,
+                )
+                if (calendarDays.isNotEmpty()) {
+                    val defaultDayIdx = calendarDays.indexOfFirst { it.isToday }.takeIf { it >= 0 } ?: 0
+                    _calendarState.update { st ->
+                        st.copy(
+                            days = calendarDays,
+                            selectedDayIndex = if (st.hasLoaded) {
+                                st.selectedDayIndex.coerceIn(0, (calendarDays.size - 1).coerceAtLeast(0))
+                            } else {
+                                defaultDayIdx
+                            },
+                            isLoading = false,
+                            isRefreshing = false,
+                            hasLoaded = true,
+                            error = null,
                         )
                     }
                 }
-                scanFeedForNewSeasons(list + carousel)
+                val calendarAnimes = effectiveCalendarDays.flatMap { day -> day.entries.map { it.anime } }
+                scanFeedForNewSeasons(list + carousel + calendarAnimes)
+                probeUnmatchedOngoingHistory(seenKeys = seenKeys, force = forceRefresh)
                 _homeState.update { st ->
                     st.copy(
                         selectedFilter = filter,
@@ -447,13 +495,72 @@ class AppViewModel(
                     )
                 }
             }.onFailure { err ->
-                _homeState.update {
-                    it.copy(
-                        selectedFilter = filter,
-                        isLoading = false,
-                        isRefreshing = false,
-                        error = err.message ?: "Errore di connessione ad AnimeUnity",
-                    )
+                if (!silent) {
+                    _homeState.update {
+                        it.copy(
+                            selectedFilter = filter,
+                            isLoading = false,
+                            isRefreshing = false,
+                            error = err.message ?: "Errore di connessione ad AnimeUnity",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Silently refreshes Home & weekly calendar when returning to the app after the staleness window,
+     * so long-lived backgrounded sessions pick up newly aired weekly episodes automatically.
+     */
+    fun refreshHomeIfStale() {
+        val lastSync = lastHomeSyncAtMs
+        if (lastSync <= 0L) return
+        if (System.currentTimeMillis() - lastSync < HOME_STALE_REFRESH_MS) return
+        if (homeJob?.isActive == true) return
+        loadHome(filter = _homeState.value.selectedFilter, forceRefresh = true, silent = true)
+    }
+
+    /**
+     * Gently checks caught-up ongoing history entries that did not appear in latest-episodes or
+     * the weekly calendar (e.g. an ongoing anime whose final episode just aired and left /api/calendar).
+     */
+    private fun probeUnmatchedOngoingHistory(seenKeys: Set<String>, force: Boolean) {
+        if (!force && hasProbedOngoingThisSession) return
+        if (ongoingProbeJob?.isActive == true) return
+        hasProbedOngoingThisSession = true
+
+        ongoingProbeJob = viewModelScope.launch {
+            val entries = historyRepo.awaitLoaded()
+            val candidates = entries
+                .filter { entry ->
+                    entry.completed &&
+                        !entry.hiddenFromContinueWatching &&
+                        entry.isCaughtUp &&
+                        entry.uniqueKey !in seenKeys &&
+                        entry.anime.id.isNotBlank() &&
+                        !entry.anime.type.equals("Movie", ignoreCase = true) &&
+                        (
+                            entry.anime.animeStatus == AnimeStatus.ONGOING ||
+                                (
+                                    entry.anime.animeStatus != AnimeStatus.COMPLETED &&
+                                        entry.anime.totalEpisodes != null &&
+                                        entry.anime.releasedEpisodes in 1 until entry.anime.totalEpisodes
+                                    )
+                            )
+                }
+                .take(MAX_ONGOING_CAUGHT_UP_PROBES)
+            if (candidates.isEmpty()) return@launch
+
+            for ((idx, entry) in candidates.withIndex()) {
+                if (idx > 0) delay(ONGOING_PROBE_DELAY_MS)
+                try {
+                    val fresh = client.getAnimeDetails(entry.anime.id, entry.anime.isDub)
+                    historyRepo.syncAvailabilityFromFeeds(animeItems = listOf(fresh))
+                } catch (_: RateLimitedException) {
+                    break
+                } catch (_: IOException) {
+                    // Best-effort probe; keep going or skip on transient failure
                 }
             }
         }
@@ -477,18 +584,9 @@ class AppViewModel(
         calendarJob = viewModelScope.launch {
             runCatchingCancellable { client.getWeeklyCalendar() }
                 .onSuccess { days ->
+                    historyRepo.awaitLoaded()
+                    historyRepo.syncAvailabilityFromFeeds(calendarDays = days)
                     val allEntries = days.flatMap { it.entries }
-                    for (entry in allEntries) {
-                        val airedInt = entry.airedEpisodeNumber?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull() ?: 0
-                        val avail = maxOf(entry.anime.releasedEpisodes, airedInt)
-                        if (avail > 0) {
-                            historyRepo.syncKnownEpisodeAvailability(
-                                uniqueKey = entry.anime.uniqueKey,
-                                availableEpisodes = avail,
-                                lastEpisodeNum = entry.airedEpisodeNumber,
-                            )
-                        }
-                    }
                     scanFeedForNewSeasons(allEntries.map { it.anime })
 
                     val defaultDayIdx = days.indexOfFirst { it.isToday }.takeIf { it >= 0 } ?: 0
@@ -830,6 +928,7 @@ class AppViewModel(
                 if (favoritesRepo.isFavorite(fullAnime.uniqueKey)) {
                     notificationManager.recordKnownEpisodeCount(fullAnime, eps.size)
                 }
+                historyRepo.awaitLoaded()
                 historyRepo.syncKnownEpisodeAvailability(
                     uniqueKey = fullAnime.uniqueKey,
                     availableEpisodes = eps.size,
@@ -986,19 +1085,29 @@ class AppViewModel(
             } else {
                 entry.anime
             }
-            val loadedEps = runCatchingCancellable { client.getEpisodes(fullAnime.id, fullAnime.isDub) }
-                .getOrElse {
-                    val offline = findCompletedOfflineEpisodes(fullAnime.id, fullAnime.isDub)
-                    offline.ifEmpty {
-                        listOf(
-                            EpisodeItem(
-                                number = entry.currentEpisodeNum,
-                                videoId = entry.currentVideoId,
-                                language = if (fullAnime.isDub) "ita" else "jpn",
-                            )
+            val remoteEps = runCatchingCancellable { client.getEpisodes(fullAnime.id, fullAnime.isDub) }
+                .getOrNull()
+            if (!remoteEps.isNullOrEmpty()) {
+                historyRepo.syncKnownEpisodeAvailability(
+                    uniqueKey = fullAnime.uniqueKey,
+                    availableEpisodes = remoteEps.size,
+                    lastEpisodeNum = remoteEps.lastOrNull()?.number,
+                    authoritative = true,
+                    hasEpisodeZero = remoteEps.any { it.number.trim() == "0" },
+                )
+            }
+            val loadedEps = remoteEps?.takeIf { it.isNotEmpty() } ?: run {
+                val offline = findCompletedOfflineEpisodes(fullAnime.id, fullAnime.isDub)
+                offline.ifEmpty {
+                    listOf(
+                        EpisodeItem(
+                            number = entry.currentEpisodeNum,
+                            videoId = entry.currentVideoId,
+                            language = if (fullAnime.isDub) "ita" else "jpn",
                         )
-                    }
+                    )
                 }
+            }
             val target = resolveResumeTarget(loadedEps, entry) ?: return@launch
             _activePlayer.value = PlayerLaunchRequest(
                 anime = fullAnime,

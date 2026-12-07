@@ -145,10 +145,27 @@ object AnimeUnityParser {
                 variants.firstOrNull { it.str("language")?.lowercase(Locale.ROOT) != "ita" }
             }
 
-        val releasedCount = matchedVariant?.intVal("episodes_count")
-            ?: variants.mapNotNull { it.intVal("episodes_count") }.maxOrNull()
-            ?: obj.intVal("total_episodes")
-            ?: 0
+        val subVariant = variants.firstOrNull { it.str("language")?.lowercase(Locale.ROOT) == "jpn" }
+            ?: variants.firstOrNull { it.str("language")?.lowercase(Locale.ROOT) != "ita" }
+        val dubVariant = variants.firstOrNull { it.str("language")?.lowercase(Locale.ROOT) == "ita" }
+        val latestEpInt = latestEpNum?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull() ?: 0
+
+        val subReleasedCount = maxOf(
+            subVariant?.intVal("episodes_count") ?: 0,
+            if (!forceDub) latestEpInt else 0,
+        )
+        val dubReleasedCount = maxOf(
+            dubVariant?.intVal("episodes_count") ?: 0,
+            if (forceDub) latestEpInt else 0,
+        )
+
+        val releasedCount = maxOf(
+            matchedVariant?.intVal("episodes_count")
+                ?: variants.mapNotNull { it.intVal("episodes_count") }.maxOrNull()
+                ?: obj.intVal("total_episodes")
+                ?: 0,
+            latestEpInt,
+        )
 
         val statusRaw = matchedVariant?.str("status") ?: obj.str("default_status") ?: obj.str("status")
         val images = obj["images"] as? JsonObject
@@ -197,6 +214,8 @@ object AnimeUnityParser {
             latestVideoId = latestVideoId,
             hasSubVariant = hasSub,
             hasDubVariant = hasDub,
+            subReleasedEpisodes = subReleasedCount,
+            dubReleasedEpisodes = dubReleasedCount,
         )
     }
 

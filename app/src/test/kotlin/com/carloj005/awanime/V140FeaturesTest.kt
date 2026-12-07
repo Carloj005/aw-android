@@ -691,4 +691,219 @@ class V140FeaturesTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun historyRepository_syncAvailabilityFromFeedsSurfacesNewWeeklyEpisodesAtFrontAndSyncsDubVariant() = runTest {
+        val tempDir = Files.createTempDirectory("aw_weekly_home_sync_test").toFile()
+        try {
+            val repo = HistoryRepository(tempDir)
+            val weekAgo = 1_764_000_000_000L
+            val yesterday = weekAgo + 6L * 86_400_000L
+            val todayNow = weekAgo + 7L * 86_400_000L
+
+            val tougenSub = AnimeItem(
+                id = "7783",
+                title = "Tougen Anki: Nikko Kegon Falls Arc",
+                isDub = false,
+                status = "In corso",
+                releasedEpisodes = 9,
+                totalEpisodes = 12,
+            )
+            val tougenIta = tougenSub.copy(
+                title = "Tougen Anki: Nikko Kegon Falls Arc (ITA)",
+                isDub = true,
+                releasedEpisodes = 2,
+            )
+            val otherInProgress = AnimeItem(
+                id = "5001",
+                title = "Frieren",
+                releasedEpisodes = 28,
+                totalEpisodes = 28,
+            )
+            val dismissedOngoing = AnimeItem(
+                id = "7789",
+                title = "Psyren",
+                status = "In corso",
+                releasedEpisodes = 6,
+            )
+
+            repo.mergeImport(
+                listOf(
+                    WatchHistoryEntry(
+                        anime = tougenSub,
+                        currentEpisodeNum = "9",
+                        currentVideoId = "v9",
+                        completed = true,
+                        isAtLatestEpisode = true,
+                        updatedAt = weekAgo,
+                    ),
+                    WatchHistoryEntry(
+                        anime = tougenIta,
+                        currentEpisodeNum = "2",
+                        currentVideoId = "vi2",
+                        completed = true,
+                        isAtLatestEpisode = true,
+                        updatedAt = weekAgo,
+                    ),
+                    WatchHistoryEntry(
+                        anime = otherInProgress,
+                        currentEpisodeNum = "4",
+                        currentVideoId = "vf4",
+                        progressMs = 300_000L,
+                        durationMs = 1_440_000L,
+                        completed = false,
+                        updatedAt = yesterday,
+                    ),
+                    WatchHistoryEntry(
+                        anime = dismissedOngoing,
+                        currentEpisodeNum = "6",
+                        currentVideoId = "vp6",
+                        completed = true,
+                        isAtLatestEpisode = true,
+                        hiddenFromContinueWatching = true,
+                        updatedAt = weekAgo,
+                    ),
+                )
+            )
+            assertFalse(repo.getEntry("7783_sub")!!.shouldShowInContinueWatching)
+            assertFalse(repo.getEntry("7783_ita")!!.shouldShowInContinueWatching)
+
+            // Real AnimeUnity /api/calendar shape: single SUB entry carries BOTH jpn (10) and ita (3) variants
+            val calendarJson = Json.parseToJsonElement(
+                """
+                {
+                  "Venerdì - 11/12": [
+                    {
+                      "anime": {
+                        "id": 7783,
+                        "slug": "tougen-anki-nikko-kegon-falls-arc",
+                        "title": "Tougen Anki: Nikko Kegon Falls Arc",
+                        "type": "tv",
+                        "total_episodes": 12,
+                        "variants": [
+                          { "language": "ita", "status": "ongoing", "episodes_count": 3 },
+                          { "language": "jpn", "status": "ongoing", "episodes_count": 10 }
+                        ]
+                      },
+                      "isDub": false,
+                      "airedEpisodes": [],
+                      "airingDay": "friday",
+                      "nextEpisodeNumber": "11",
+                      "isAired": false
+                    }
+                  ]
+                }
+                """.trimIndent()
+            ).jsonObject
+            val calendarDays = AnimeUnityParser.parseCalendarPayload(calendarJson)
+            val parsedCalAnime = calendarDays[0].entries[0].anime
+            assertEquals(10, parsedCalAnime.subReleasedEpisodes)
+            assertEquals(3, parsedCalAnime.dubReleasedEpisodes)
+
+            // Feed also contains an older episode (Ep. 9) after Ep. 10 -> must NEVER hide 7783_sub!
+            val feedWithOlderEp = listOf(
+                tougenSub.copy(releasedEpisodes = 10, latestEpisodeNum = "10", subReleasedEpisodes = 10),
+                tougenSub.copy(releasedEpisodes = 10, latestEpisodeNum = "9", subReleasedEpisodes = 10),
+                dismissedOngoing.copy(releasedEpisodes = 7, latestEpisodeNum = "7", subReleasedEpisodes = 7),
+            )
+
+            repo.syncAvailabilityFromFeeds(
+                animeItems = feedWithOlderEp,
+                calendarDays = calendarDays,
+                nowMs = todayNow,
+            )
+
+            val subAfter = repo.getEntry("7783_sub")!!
+            assertTrue(subAfter.shouldShowInContinueWatching)
+            assertFalse(subAfter.isAtLatestEpisode)
+            assertTrue(subAfter.hasFreshNewEpisode)
+            assertEquals(10, subAfter.anime.releasedEpisodes)
+            assertEquals("10", subAfter.nextAvailableEpisodeLabel)
+            assertEquals(weekAgo, subAfter.updatedAt) // Never corrupts watch timestamp
+            assertEquals(todayNow, subAfter.continueWatchingSortKey)
+
+            val itaAfter = repo.getEntry("7783_ita")!!
+            assertTrue(itaAfter.shouldShowInContinueWatching)
+            assertTrue(itaAfter.hasFreshNewEpisode)
+            assertEquals(3, itaAfter.anime.releasedEpisodes)
+            assertEquals("3", itaAfter.nextAvailableEpisodeLabel)
+
+            // Newly released weekly episodes sort ahead of yesterday's mid-series anime in Home
+            val homeOrder = repo.history.value
+                .filter { it.shouldShowInContinueWatching }
+                .sortedByDescending { it.continueWatchingSortKey }
+                .map { it.uniqueKey }
+            assertEquals(listOf("7783_sub", "7783_ita", "5001_sub"), homeOrder)
+
+            // Dismissed/hidden series remains hidden even when a new episode drops
+            assertFalse(repo.getEntry("7789_sub")!!.shouldShowInContinueWatching)
+
+            // Direct non-authoritative call with older Ep. 9 after Ep. 10 must also not revert to caught-up
+            repo.syncKnownEpisodeAvailability("7783_sub", availableEpisodes = 10, lastEpisodeNum = "9", nowMs = todayNow)
+            assertTrue(repo.getEntry("7783_sub")!!.shouldShowInContinueWatching)
+
+            // Extended season where releasedEpisodes exceeds stale totalEpisodes is not trapped caught-up
+            val extended = WatchHistoryEntry(
+                anime = AnimeItem(id = "999", title = "Extended Show", releasedEpisodes = 13, totalEpisodes = 12),
+                currentEpisodeNum = "12",
+                currentVideoId = "v12",
+                completed = true,
+                isAtLatestEpisode = false,
+            )
+            assertFalse(extended.isCaughtUp)
+            assertTrue(extended.shouldShowInContinueWatching)
+
+            // Completing Ep. 10 clears newEpisodeDetectedAt and hides Tougen Anki until next Friday
+            repo.updateProgress(
+                anime = subAfter.anime,
+                episodeNum = "10",
+                videoId = "v10",
+                positionMs = 1_420_000L,
+                durationMs = 1_440_000L,
+                isAtLatestEpisode = true,
+            )
+            val caughtUpAgain = repo.getEntry("7783_sub")!!
+            assertEquals(0L, caughtUpAgain.newEpisodeDetectedAt)
+            assertFalse(caughtUpAgain.hasFreshNewEpisode)
+            assertFalse(caughtUpAgain.shouldShowInContinueWatching)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun searchUtils_filterLibraryItemsSupportsAliasesTyposGenresAndAudioTags() {
+        val library = listOf(
+            AnimeItem(id = "1", title = "Tougen Anki: Nikko Kegon Falls Arc", slug = "tougen-anki-nikko", genres = listOf("Azione", "Fantasy")),
+            AnimeItem(id = "2", title = "Attack on Titan", titleJa = "Shingeki no Kyojin", genres = listOf("Azione", "Drammatico")),
+            AnimeItem(id = "3", title = "Le Bizzarre Avventure di JoJo: Steel Ball Run", isDub = false),
+            AnimeItem(id = "4", title = "Le Bizzarre Avventure di JoJo: Steel Ball Run (ITA)", isDub = true),
+            AnimeItem(id = "5", title = "High School D×D Hero", isDub = false),
+            AnimeItem(id = "6", title = "Bleach", isDub = false),
+        )
+
+        // Blank query returns exact original order
+        assertEquals(library.map { it.uniqueKey }, SearchUtils.filterLibraryItems(library, "   ") { it }.map { it.uniqueKey })
+
+        // Acronym alias expansion ("aot" -> "attack on titan", "sbr" -> "steel ball run")
+        assertEquals(listOf("2_sub"), SearchUtils.filterLibraryItems(library, "aot") { it }.map { it.uniqueKey })
+        assertEquals(listOf("3_sub", "4_ita"), SearchUtils.filterLibraryItems(library, "sbr") { it }.map { it.uniqueKey })
+
+        // Unicode multiplication sign normalization
+        assertEquals(listOf("5_sub"), SearchUtils.filterLibraryItems(library, "dxd") { it }.map { it.uniqueKey })
+
+        // Multi-token + audio language filter ("jojo ita" only returns ITA variant)
+        assertEquals(listOf("4_ita"), SearchUtils.filterLibraryItems(library, "jojo ita") { it }.map { it.uniqueKey })
+
+        // Single-letter query "s" must NOT falsely match "Bleach" just because it is SUB
+        val singleS = SearchUtils.filterLibraryItems(library, "s") { it }.map { it.uniqueKey }
+        assertFalse("6_sub" in singleS)
+        assertTrue("3_sub" in singleS)
+
+        // Genre match
+        assertEquals(listOf("1_sub"), SearchUtils.filterLibraryItems(library, "fantasy") { it }.map { it.uniqueKey })
+
+        // Fuzzy typo tolerance
+        assertEquals(listOf("1_sub"), SearchUtils.filterLibraryItems(library, "tougn anki") { it }.map { it.uniqueKey })
+    }
 }

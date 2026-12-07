@@ -306,6 +306,108 @@ object SearchUtils {
     }
 
     /**
+     * Filters local library items (Watch History or Favorites) by [rawQuery]:
+     * - Blank query returns [items] unchanged.
+     * - Supports normalized substring matching (case/accent/Unicode × insensitive),
+     *   acronym/alias expansion (e.g. "aot", "jjk", "sbr", "sololeveling"),
+     *   multi-token matching across titles, slug, genres, and audio language ("ita"/"sub"),
+     *   plus fuzzy typo tolerance for queries of 4+ chars.
+     * - Direct matches are ordered before fuzzy typo matches, preserving original order as tie-breaker.
+     */
+    fun <T> filterLibraryItems(
+        items: List<T>,
+        rawQuery: String,
+        animeSelector: (T) -> AnimeItem,
+    ): List<T> {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty() || items.isEmpty()) return items
+
+        val qNorm = normalizeSearchText(trimmed)
+        if (qNorm.isEmpty()) return items
+
+        val expanded = expandQueryAlias(trimmed)
+        val expandedNorm = normalizeSearchText(expanded)
+        val effectiveQueries = buildList {
+            add(qNorm)
+            if (expandedNorm.isNotEmpty() && expandedNorm != qNorm) {
+                add(expandedNorm)
+            }
+        }
+
+        data class LibraryMatch<E>(val tier: Int, val score: Double, val idx: Int, val item: E)
+
+        val matched = items.mapIndexedNotNull { idx, item ->
+            val anime = animeSelector(item)
+            val titleFields = listOfNotNull(
+                anime.title,
+                anime.titleIt,
+                anime.titleJa,
+                anime.slug.replace("-", " ").takeIf { it.isNotBlank() },
+            )
+            val normalizedTitles = titleFields.map { normalizeSearchText(it) }.filter { it.isNotEmpty() }
+            val titleAndGenreTokens = buildList {
+                normalizedTitles.forEach { t -> addAll(t.split(" ").filter { it.isNotEmpty() }) }
+                anime.genres.forEach { g ->
+                    addAll(normalizeSearchText(g).split(" ").filter { it.isNotEmpty() })
+                }
+            }
+            val exactAudioTokens = if (anime.isDub) setOf("ita", "dub", "doppiato") else setOf("sub")
+
+            var bestTier = Int.MAX_VALUE
+            var bestScore = 0.0
+
+            for (queryVariant in effectiveQueries) {
+                val compactQuery = queryVariant.replace(" ", "")
+                val queryTokens = queryVariant.split(" ").filter { it.isNotEmpty() }
+
+                // Tier 0: Exact or prefix match on any title
+                if (normalizedTitles.any { it == queryVariant || it.startsWith(queryVariant) }) {
+                    bestTier = min(bestTier, 0)
+                    bestScore = max(bestScore, 1.0)
+                    continue
+                }
+
+                // Tier 1: Direct substring match (or compact substring for 4+ chars) on any title
+                if (normalizedTitles.any {
+                        queryVariant in it || (compactQuery.length >= 4 && compactQuery in it.replace(" ", ""))
+                    }
+                ) {
+                    bestTier = min(bestTier, 1)
+                    bestScore = max(bestScore, 0.95)
+                    continue
+                }
+
+                // Tier 2: Every token matches a title/genre token (or exact audio token like "ita"/"sub")
+                val allTokensMatch = queryTokens.isNotEmpty() && queryTokens.all { qt ->
+                    qt in exactAudioTokens || titleAndGenreTokens.any { st ->
+                        st == qt || (qt.length >= 2 && st.startsWith(qt))
+                    }
+                }
+                if (allTokensMatch) {
+                    bestTier = min(bestTier, 2)
+                    bestScore = max(bestScore, 0.88)
+                    continue
+                }
+
+                // Tier 3: Fuzzy typo tolerance for 4+ char queries
+                if (compactQuery.length >= 4) {
+                    val fuzzy = scoreQueryAgainstTitles(queryVariant, titleFields)
+                    if (fuzzy >= 0.74) {
+                        bestTier = min(bestTier, 3)
+                        bestScore = max(bestScore, fuzzy)
+                    }
+                }
+            }
+
+            if (bestTier < Int.MAX_VALUE) LibraryMatch(bestTier, bestScore, idx, item) else null
+        }
+
+        return matched
+            .sortedWith(compareBy<LibraryMatch<T>>({ it.tier }, { -it.score }, { it.idx }))
+            .map { it.item }
+    }
+
+    /**
      * Ordina i risultati di AnimeUnity raggruppando per franchise e mettendo le stagioni
      * in ordine cronologico (Stagione 1 -> ultima stagione, SUB seguito subito da ITA).
      */

@@ -65,10 +65,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +88,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -368,7 +374,10 @@ private fun AwAnimeRoot(
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var librarySection by rememberSaveable { mutableIntStateOf(0) }
+    var librarySearchQuery by rememberSaveable { mutableStateOf("") }
     val homeGridState = rememberLazyGridState()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(pendingNav) {
         val nav = pendingNav ?: return@LaunchedEffect
@@ -431,6 +440,17 @@ private fun AwAnimeRoot(
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val activePlayer by vm.activePlayer.collectAsStateWithLifecycle()
+    val currentActivePlayer by rememberUpdatedState(activePlayer)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && currentActivePlayer == null) {
+                vm.refreshHomeIfStale()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val settingsFeedback by vm.settingsFeedback.collectAsStateWithLifecycle()
     val isCheckingFavorites by vm.isCheckingFavorites.collectAsStateWithLifecycle()
@@ -701,6 +721,10 @@ private fun AwAnimeRoot(
                     favoriteKeys = favoriteKeys,
                     watchingKeys = watchingKeys,
                     notifPrefs = notifPrefs,
+                    selectedSection = librarySection,
+                    onSelectSection = { librarySection = it },
+                    searchQuery = librarySearchQuery,
+                    onSearchQueryChange = { librarySearchQuery = it },
                     onResume = { vm.resumeFromHistory(it) },
                     onOpenDetail = { vm.openAnimeDetail(it) },
                     onToggleNotification = { vm.toggleAnimeNotification(it) },

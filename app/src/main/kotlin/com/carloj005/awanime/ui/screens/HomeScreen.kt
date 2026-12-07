@@ -85,7 +85,9 @@ fun HomeScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val continueWatching = remember(history) {
-        history.filter { it.shouldShowInContinueWatching }
+        history
+            .filter { it.shouldShowInContinueWatching }
+            .sortedByDescending { it.continueWatchingSortKey }
     }
 
     Column(
@@ -282,7 +284,7 @@ fun HomeScreen(
                                         modifier = Modifier.padding(bottom = 10.dp),
                                     )
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        items(continueWatching.take(10), key = { it.uniqueKey }) { entry ->
+                                        items(continueWatching.take(20), key = { it.uniqueKey }) { entry ->
                                             ContinueWatchingCard(
                                                 entry = entry,
                                                 onResume = { onResumeHistory(entry) },
