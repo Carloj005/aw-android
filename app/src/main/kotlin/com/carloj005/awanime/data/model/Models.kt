@@ -42,6 +42,23 @@ enum class SearchTypeFilter(val label: String, val apiValue: String?) {
 }
 
 @Serializable
+enum class TrackerStatus(val label: String) {
+    WATCHING("In visione"),
+    PLAN_TO_WATCH("Da vedere"),
+    COMPLETED("Completati"),
+    ON_HOLD("In pausa"),
+    DROPPED("Abbandonati"),
+}
+
+@Serializable
+enum class TrackerSortOrder(val label: String) {
+    RECENT("Recenti"),
+    TITLE("Titolo A-Z"),
+    MY_RATING("Il mio voto ★"),
+    PROGRESS("Progresso"),
+}
+
+@Serializable
 data class GenreItem(
     val id: Int,
     val name: String,
@@ -258,11 +275,47 @@ data class WatchHistoryEntry(
     val updatedAt: Long = System.currentTimeMillis(),
     val newEpisodeDetectedAt: Long = 0L,
     val episodesProgress: Map<String, EpisodeProgress> = emptyMap(),
+    val trackerStatus: TrackerStatus? = null,
+    val userRating: Int? = null,
+    val rewatchCount: Int = 0,
+    val personalNote: String = "",
+    val statusUpdatedAt: Long = 0L,
+    val metaUpdatedAt: Long = 0L,
 ) {
     val uniqueKey: String get() = anime.uniqueKey
 
     val continueWatchingSortKey: Long
         get() = maxOf(updatedAt, newEpisodeDetectedAt)
+
+    val completedEpisodesCount: Int
+        get() {
+            val fromMap = episodesProgress.values.count { it.completed }
+            return if (fromMap > 0) {
+                fromMap
+            } else if (completed && currentEpisodeNum.isNotBlank()) {
+                1
+            } else {
+                0
+            }
+        }
+
+    val knownTargetEpisodes: Int
+        get() = anime.releasedEpisodes.takeIf { it > 0 }
+            ?: (anime.totalEpisodes?.takeIf { it > 0 } ?: 0)
+
+    val isSeasonConcluded: Boolean
+        get() {
+            if (anime.animeStatus == AnimeStatus.COMPLETED) return true
+            if (anime.type.equals("Movie", ignoreCase = true)) return true
+            if (anime.animeStatus == AnimeStatus.ONGOING) return false
+            val total = anime.totalEpisodes?.takeIf { it > 0 } ?: return false
+            val curEpInt = currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() ?: 0
+            return completedEpisodesCount >= total || (completed && curEpInt >= total)
+        }
+
+    val hasStartedWatching: Boolean
+        get() = currentEpisodeNum.isNotBlank() &&
+            (completed || progressMs > 0L || episodesProgress.isNotEmpty())
 
     val progressFraction: Float
         get() = when {
@@ -289,11 +342,29 @@ data class WatchHistoryEntry(
             return false
         }
 
+    val effectiveTrackerStatus: TrackerStatus
+        get() {
+            trackerStatus?.let { return it }
+            if (hiddenFromContinueWatching && !isCaughtUp) return TrackerStatus.ON_HOLD
+            if (completedEpisodesCount == 0 && progressMs <= 0L && !completed) return TrackerStatus.PLAN_TO_WATCH
+            if (isCaughtUp && isSeasonConcluded) return TrackerStatus.COMPLETED
+            return TrackerStatus.WATCHING
+        }
+
+    val isWaitingForNewEpisode: Boolean
+        get() = effectiveTrackerStatus == TrackerStatus.WATCHING && isCaughtUp && !isSeasonConcluded
+
     val shouldShowInContinueWatching: Boolean
-        get() = !hiddenFromContinueWatching && !isCaughtUp
+        get() = !hiddenFromContinueWatching &&
+            !isCaughtUp &&
+            hasStartedWatching &&
+            effectiveTrackerStatus == TrackerStatus.WATCHING
 
     val hasFreshNewEpisode: Boolean
-        get() = completed && !isCaughtUp && newEpisodeDetectedAt > 0L
+        get() = completed &&
+            !isCaughtUp &&
+            effectiveTrackerStatus == TrackerStatus.WATCHING &&
+            newEpisodeDetectedAt > 0L
 
     val nextAvailableEpisodeLabel: String?
         get() {
@@ -301,6 +372,172 @@ data class WatchHistoryEntry(
             val epInt = currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() ?: return null
             return (epInt + 1).toString()
         }
+}
+
+data class TrackerItem(
+    val entry: WatchHistoryEntry,
+    val isFavorite: Boolean,
+) {
+    val anime: AnimeItem get() = entry.anime
+    val uniqueKey: String get() = entry.uniqueKey
+    val status: TrackerStatus get() = entry.effectiveTrackerStatus
+    val watchedEpisodesCount: Int
+        get() = if (status == TrackerStatus.COMPLETED && entry.completedEpisodesCount == 0 && entry.knownTargetEpisodes > 0) {
+            entry.knownTargetEpisodes
+        } else {
+            entry.completedEpisodesCount
+        }
+    val targetEpisodesCount: Int
+        get() = maxOf(
+            entry.knownTargetEpisodes,
+            anime.totalEpisodes ?: 0,
+            watchedEpisodesCount,
+        )
+    val trackerProgressFraction: Float
+        get() = when {
+            status == TrackerStatus.COMPLETED -> 1f
+            targetEpisodesCount > 0 && watchedEpisodesCount > 0 ->
+                (watchedEpisodesCount.toFloat() / targetEpisodesCount.toFloat()).coerceIn(0f, 1f)
+            entry.progressFraction > 0f -> entry.progressFraction
+            else -> 0f
+        }
+    val canIncrementNextEpisode: Boolean
+        get() {
+            if (status == TrackerStatus.COMPLETED || status == TrackerStatus.DROPPED) return false
+            val cap = entry.anime.releasedEpisodes.takeIf { it > 0 }
+                ?: entry.anime.totalEpisodes?.takeIf { it > 0 }
+            val maxDone = entry.episodesProgress.values
+                .filter { it.completed }
+                .mapNotNull { it.episodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() }
+                .maxOrNull()
+                ?: if (entry.completed) {
+                    entry.currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() ?: 0
+                } else {
+                    0
+                }
+            return cap == null || (maxDone + 1) <= cap
+        }
+}
+
+data class TrackerStats(
+    val totalWatchMinutes: Long = 0L,
+    val totalEpisodesWatched: Int = 0,
+    val completedSeriesCount: Int = 0,
+    val watchingCount: Int = 0,
+    val averageRating: Double? = null,
+    val ratedCount: Int = 0,
+) {
+    fun formattedWatchTime(): String {
+        val safeMin = totalWatchMinutes.coerceAtLeast(0L)
+        val totalHours = safeMin / 60L
+        val mins = safeMin % 60L
+        val days = totalHours / 24L
+        val remHours = totalHours % 24L
+        return when {
+            days > 0L -> "${days}g ${remHours}h"
+            totalHours > 0L -> "${totalHours}h ${mins}m"
+            else -> "${mins}m"
+        }
+    }
+
+    fun formattedHoursSubtitle(): String = "${(totalWatchMinutes.coerceAtLeast(0L) / 60L)} ore totali"
+}
+
+fun buildTrackerItems(
+    history: List<WatchHistoryEntry>,
+    favorites: List<AnimeItem>,
+): List<TrackerItem> {
+    val favKeys = favorites.map { it.uniqueKey }.toSet()
+    val seenKeys = HashSet<String>(history.size + favorites.size)
+    val result = ArrayList<TrackerItem>(history.size + favorites.size)
+
+    for (entry in history) {
+        if (seenKeys.add(entry.uniqueKey)) {
+            result.add(TrackerItem(entry = entry, isFavorite = entry.uniqueKey in favKeys))
+        }
+    }
+    for (fav in favorites) {
+        if (seenKeys.add(fav.uniqueKey)) {
+            result.add(
+                TrackerItem(
+                    entry = WatchHistoryEntry(
+                        anime = fav,
+                        currentEpisodeNum = "",
+                        currentVideoId = "",
+                        completed = false,
+                        isAtLatestEpisode = false,
+                        updatedAt = 0L,
+                        trackerStatus = TrackerStatus.PLAN_TO_WATCH,
+                    ),
+                    isFavorite = true,
+                )
+            )
+        }
+    }
+    return result
+}
+
+fun computeTrackerStats(items: List<TrackerItem>): TrackerStats {
+    var totalMinutes = 0L
+    var totalEpisodes = 0
+    var completedCount = 0
+    var watchingCount = 0
+    var ratingSum = 0L
+    var ratedCount = 0
+
+    for (item in items) {
+        val entry = item.entry
+        val status = item.status
+        if (status == TrackerStatus.COMPLETED) completedCount++
+        if (status == TrackerStatus.WATCHING) watchingCount++
+
+        entry.userRating?.takeIf { it in 1..10 }?.let { r ->
+            ratingSum += r
+            ratedCount++
+        }
+
+        val multiplier = 1 + entry.rewatchCount.coerceAtLeast(0)
+        val defaultRuntimeMin = entry.anime.runtimeMinutes?.takeIf { it > 0 }?.toLong()
+            ?: if (entry.anime.type.equals("Movie", ignoreCase = true)) 95L else 24L
+
+        val completedEps = entry.episodesProgress.values.filter { it.completed }
+        if (completedEps.isNotEmpty()) {
+            totalEpisodes += completedEps.size * multiplier
+            var singlePassMinutes = 0L
+            for (ep in completedEps) {
+                singlePassMinutes += if (ep.durationMs >= 60_000L) ep.durationMs / 60_000L else defaultRuntimeMin
+            }
+            totalMinutes += singlePassMinutes * multiplier
+        } else if (status == TrackerStatus.COMPLETED || (entry.completed && entry.currentEpisodeNum.isNotBlank())) {
+            val inferredEps = if (status == TrackerStatus.COMPLETED) {
+                entry.knownTargetEpisodes.coerceAtLeast(1)
+            } else {
+                1
+            }
+            totalEpisodes += inferredEps * multiplier
+            val singleEpMin = if (entry.durationMs >= 60_000L) entry.durationMs / 60_000L else defaultRuntimeMin
+            totalMinutes += inferredEps * singleEpMin * multiplier
+        }
+
+        val partialMinutes = entry.episodesProgress.values
+            .filter { !it.completed && it.positionMs >= 60_000L }
+            .sumOf { it.positionMs / 60_000L }
+        if (partialMinutes > 0L) {
+            totalMinutes += partialMinutes
+        } else if (!entry.completed && entry.progressMs >= 60_000L) {
+            totalMinutes += entry.progressMs / 60_000L
+        }
+    }
+
+    val avg = if (ratedCount > 0) ratingSum.toDouble() / ratedCount.toDouble() else null
+    return TrackerStats(
+        totalWatchMinutes = totalMinutes,
+        totalEpisodesWatched = totalEpisodes,
+        completedSeriesCount = completedCount,
+        watchingCount = watchingCount,
+        averageRating = avg,
+        ratedCount = ratedCount,
+    )
 }
 
 data class ResumeTarget(
@@ -409,7 +646,7 @@ data class UpdateInfo(
 
 @Serializable
 data class AppBackupData(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAt: Long = System.currentTimeMillis(),
     val settings: AppSettings = AppSettings(),
     val history: List<WatchHistoryEntry> = emptyList(),

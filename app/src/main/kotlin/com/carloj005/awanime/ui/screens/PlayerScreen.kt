@@ -66,6 +66,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.carloj005.awanime.data.integrations.SuiteTvIntegration
+import com.carloj005.awanime.data.model.AnimeStatus
 import com.carloj005.awanime.data.model.AppSettings
 import com.carloj005.awanime.data.model.SkipKind
 import com.carloj005.awanime.data.model.SkipSegment
@@ -183,6 +184,11 @@ fun PlayerScreen(
     var outroCountdownCancelled by remember(session.currentIndex) { mutableStateOf(false) }
     var outroCountdownSeconds by remember(session.currentIndex) { mutableIntStateOf(5) }
     var outroCountdownActive by remember(session.currentIndex) { mutableStateOf(false) }
+    var playbackEndedOnFinal by remember(request.anime.uniqueKey, session.currentIndex) { mutableStateOf(false) }
+    var ratingPromptDismissed by remember(request.anime.uniqueKey) { mutableStateOf(false) }
+    var savedSeasonRating by remember(request.anime.uniqueKey) { mutableStateOf<Int?>(null) }
+    var showSavedRatingToast by remember(request.anime.uniqueKey) { mutableStateOf(false) }
+    val initialUserRating = remember(request.anime.uniqueKey) { playerVm.getUserRating(request.anime.uniqueKey) }
 
     var isPlaying by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -328,6 +334,8 @@ fun PlayerScreen(
                     val curIdx = playerVm.state.value.currentIndex
                     if (curIdx + 1 < latestRequest.episodes.size && !outroCountdownCancelled) {
                         switchToEpisode(curIdx + 1)
+                    } else if (curIdx + 1 >= latestRequest.episodes.size) {
+                        playbackEndedOnFinal = true
                     }
                 }
             }
@@ -475,6 +483,14 @@ fun PlayerScreen(
         if (session.undoSkipInfo != null) {
             delay(4_500L)
             playerVm.clearUndoSkip()
+        }
+    }
+    LaunchedEffect(savedSeasonRating) {
+        if (savedSeasonRating != null) {
+            showSavedRatingToast = true
+            delay(2_200L)
+            showSavedRatingToast = false
+            ratingPromptDismissed = true
         }
     }
 
@@ -635,6 +651,31 @@ fun PlayerScreen(
                 outroCountdownActive = false
             },
             onWatchNow = { switchToEpisode(session.currentIndex + 1) },
+        )
+
+        val isFinalSeasonConcluded = request.anime.animeStatus == AnimeStatus.COMPLETED ||
+            request.anime.type.equals("Movie", ignoreCase = true) ||
+            (request.anime.totalEpisodes != null && request.episodes.size >= request.anime.totalEpisodes)
+        val inFinalOutro = !hasNextEpisode &&
+            (playbackEndedOnFinal || activeSkipSegment?.kind == SkipKind.OUTRO ||
+                (durationMs > 60_000L && positionMs >= durationMs - OUTRO_COUNTDOWN_WINDOW_MS))
+        val showSeasonRatingPrompt = !isScreenLocked &&
+            !episodeDrawerOpen &&
+            !isInPipMode &&
+            session.errorMessage == null &&
+            (showSavedRatingToast || (inFinalOutro && !ratingPromptDismissed && initialUserRating == null && savedSeasonRating == null))
+
+        SeasonCompletedRatingCard(
+            visible = showSeasonRatingPrompt,
+            isSeasonConcluded = isFinalSeasonConcluded,
+            savedRating = if (showSavedRatingToast) savedSeasonRating else null,
+            controlsVisible = controlsVisible,
+            onSelectRating = { score ->
+                persistNow(forceCompleted = true)
+                playerVm.saveUserRating(request.anime, score)
+                savedSeasonRating = score
+            },
+            onDismiss = { ratingPromptDismissed = true },
         )
 
         UnlockScreenPill(

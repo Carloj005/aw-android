@@ -1,10 +1,14 @@
 package com.carloj005.awanime.data.storage
 
 import com.carloj005.awanime.data.model.AnimeItem
+import com.carloj005.awanime.data.model.AnimeStatus
 import com.carloj005.awanime.data.model.CalendarDayGroup
+import com.carloj005.awanime.data.model.EpisodeItem
 import com.carloj005.awanime.data.model.EpisodeProgress
 import com.carloj005.awanime.data.model.HISTORY_COMPLETION_PERCENT
+import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.WatchHistoryEntry
+import com.carloj005.awanime.data.network.SearchUtils
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +67,12 @@ class HistoryRepository(
             )
 
             val mergedAnime = mergeRichAnimeMetadata(anime, existing?.anime)
+            val prevStatus = existing?.trackerStatus
+            val promotedStatus = when (prevStatus) {
+                TrackerStatus.PLAN_TO_WATCH, TrackerStatus.ON_HOLD, TrackerStatus.DROPPED -> null
+                else -> prevStatus
+            }
+            val nextStatusUpdatedAt = if (promotedStatus != prevStatus) now else (existing?.statusUpdatedAt ?: 0L)
             val entry = WatchHistoryEntry(
                 anime = mergedAnime,
                 currentEpisodeNum = episodeNum,
@@ -75,6 +85,12 @@ class HistoryRepository(
                 updatedAt = now,
                 newEpisodeDetectedAt = 0L,
                 episodesProgress = mergedEps,
+                trackerStatus = promotedStatus,
+                userRating = existing?.userRating,
+                rewatchCount = existing?.rewatchCount ?: 0,
+                personalNote = existing?.personalNote.orEmpty(),
+                statusUpdatedAt = nextStatusUpdatedAt,
+                metaUpdatedAt = existing?.metaUpdatedAt ?: 0L,
             )
 
             mutable.add(0, entry)
@@ -145,9 +161,20 @@ class HistoryRepository(
             existing.episodesProgress["0"]?.completed != true &&
             existing.episodesProgress["1"]?.completed == true
 
+        val nextTrackerStatus = if (
+            hasNewerEpisode &&
+            existing.trackerStatus == TrackerStatus.COMPLETED &&
+            existing.anime.animeStatus != AnimeStatus.COMPLETED
+        ) {
+            TrackerStatus.WATCHING
+        } else {
+            existing.trackerStatus
+        }
+
         if (effectiveKnown == existing.anime.releasedEpisodes &&
             nextAtLatest == existing.isAtLatestEpisode &&
             nextNewEpisodeDetectedAt == existing.newEpisodeDetectedAt &&
+            nextTrackerStatus == existing.trackerStatus &&
             !shouldBackfillEpZero
         ) {
             return
@@ -180,6 +207,7 @@ class HistoryRepository(
                         isAtLatestEpisode = nextAtLatest,
                         newEpisodeDetectedAt = nextNewEpisodeDetectedAt,
                         episodesProgress = updatedEps,
+                        trackerStatus = nextTrackerStatus,
                     )
                 }
             }
@@ -253,15 +281,396 @@ class HistoryRepository(
     }
 
     fun hideFromContinueWatching(uniqueKey: String) {
+        val now = System.currentTimeMillis()
         store.update { current ->
             current.map { entry ->
                 if (entry.uniqueKey == uniqueKey) {
-                    entry.copy(hiddenFromContinueWatching = true)
+                    entry.copy(
+                        hiddenFromContinueWatching = true,
+                        statusUpdatedAt = maxOf(entry.statusUpdatedAt, now),
+                    )
                 } else {
                     entry
                 }
             }
         }
+    }
+
+    fun setTrackerStatus(
+        anime: AnimeItem,
+        status: TrackerStatus?,
+        loadedEpisodes: List<EpisodeItem> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        store.update { current ->
+            val mutable = current.toMutableList()
+            val idx = mutable.indexOfFirst { it.uniqueKey == anime.uniqueKey }
+            val existing = if (idx >= 0) mutable.removeAt(idx) else null
+            val mergedAnime = mergeRichAnimeMetadata(anime, existing?.anime).let { base ->
+                if (loadedEpisodes.isNotEmpty()) {
+                    val lastInt = loadedEpisodes.lastOrNull()?.number?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull()
+                    val bestCount = lastInt?.takeIf { it > 0 } ?: loadedEpisodes.size
+                    base.copy(releasedEpisodes = maxOf(base.releasedEpisodes, bestCount))
+                } else {
+                    base
+                }
+            }
+            val mergedEps = LinkedHashMap(existing?.episodesProgress ?: emptyMap())
+            val defaultEpDurationMs = (mergedAnime.runtimeMinutes?.takeIf { it > 0 } ?: if (mergedAnime.type.equals("Movie", true)) 95 else 24) * 60_000L
+
+            if (status == TrackerStatus.COMPLETED) {
+                if (loadedEpisodes.isNotEmpty()) {
+                    for (ep in loadedEpisodes) {
+                        val prevEp = mergedEps[ep.number]
+                        if (prevEp?.completed != true) {
+                            val epDur = ep.runtimeSeconds.takeIf { it > 0 }?.times(1000L) ?: defaultEpDurationMs
+                            mergedEps[ep.number] = EpisodeProgress(
+                                episodeNum = ep.number,
+                                videoId = ep.videoId,
+                                positionMs = 0L,
+                                durationMs = epDur,
+                                completed = true,
+                                updatedAt = nowMs,
+                            )
+                        }
+                    }
+                } else if (mergedEps.isEmpty()) {
+                    val synthCount = maxOf(mergedAnime.releasedEpisodes, mergedAnime.totalEpisodes ?: 0)
+                        .let { if (it > 0) it else if (mergedAnime.type.equals("Movie", true)) 1 else 0 }
+                    for (epNum in 1..synthCount) {
+                        val key = epNum.toString()
+                        mergedEps[key] = EpisodeProgress(
+                            episodeNum = key,
+                            videoId = "",
+                            positionMs = 0L,
+                            durationMs = defaultEpDurationMs,
+                            completed = true,
+                            updatedAt = nowMs,
+                        )
+                    }
+                }
+            }
+
+            val head = recomputeHeadFromEpisodes(
+                existing = existing,
+                mergedEps = mergedEps,
+                anime = mergedAnime,
+                loadedEpisodes = loadedEpisodes,
+            )
+            val hideOnHome = status == TrackerStatus.ON_HOLD || status == TrackerStatus.DROPPED
+            val isLatest = if (status == TrackerStatus.COMPLETED) true else head.isAtLatestEpisode
+            val updated = WatchHistoryEntry(
+                anime = mergedAnime,
+                currentEpisodeNum = head.currentEpisodeNum,
+                currentVideoId = head.currentVideoId,
+                progressMs = head.progressMs,
+                durationMs = head.durationMs,
+                completed = if (status == TrackerStatus.COMPLETED && head.currentEpisodeNum.isNotBlank()) true else head.completed,
+                isAtLatestEpisode = isLatest,
+                hiddenFromContinueWatching = hideOnHome,
+                updatedAt = maxOf(existing?.updatedAt ?: 0L, nowMs),
+                newEpisodeDetectedAt = if (isLatest || hideOnHome) 0L else (existing?.newEpisodeDetectedAt ?: 0L),
+                episodesProgress = mergedEps,
+                trackerStatus = status,
+                userRating = existing?.userRating,
+                rewatchCount = existing?.rewatchCount ?: 0,
+                personalNote = existing?.personalNote.orEmpty(),
+                statusUpdatedAt = nowMs,
+                metaUpdatedAt = existing?.metaUpdatedAt ?: 0L,
+            )
+            mutable.add(0, updated)
+            mutable
+        }
+    }
+
+    fun updateTrackerMetadata(
+        anime: AnimeItem,
+        userRating: Int?,
+        rewatchCount: Int,
+        personalNote: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val cleanRating = userRating?.coerceIn(1, 10)
+        val cleanRewatch = rewatchCount.coerceIn(0, 99)
+        val cleanNote = personalNote.trim().take(500)
+
+        store.update { current ->
+            val mutable = current.toMutableList()
+            val idx = mutable.indexOfFirst { it.uniqueKey == anime.uniqueKey }
+            val existing = if (idx >= 0) mutable.removeAt(idx) else null
+            val mergedAnime = mergeRichAnimeMetadata(anime, existing?.anime)
+            val updated = if (existing != null) {
+                existing.copy(
+                    anime = mergedAnime,
+                    userRating = cleanRating,
+                    rewatchCount = cleanRewatch,
+                    personalNote = cleanNote,
+                    metaUpdatedAt = nowMs,
+                )
+            } else {
+                WatchHistoryEntry(
+                    anime = mergedAnime,
+                    currentEpisodeNum = "",
+                    currentVideoId = "",
+                    progressMs = 0L,
+                    durationMs = 0L,
+                    completed = false,
+                    isAtLatestEpisode = false,
+                    hiddenFromContinueWatching = false,
+                    updatedAt = nowMs,
+                    trackerStatus = TrackerStatus.PLAN_TO_WATCH,
+                    userRating = cleanRating,
+                    rewatchCount = cleanRewatch,
+                    personalNote = cleanNote,
+                    statusUpdatedAt = nowMs,
+                    metaUpdatedAt = nowMs,
+                )
+            }
+            if (idx >= 0) mutable.add(idx, updated) else mutable.add(0, updated)
+            mutable
+        }
+    }
+
+    fun setEpisodeWatched(
+        anime: AnimeItem,
+        episode: EpisodeItem,
+        watched: Boolean,
+        totalLoadedEpisodes: List<EpisodeItem> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        store.update { current ->
+            val mutable = current.toMutableList()
+            val idx = mutable.indexOfFirst { it.uniqueKey == anime.uniqueKey }
+            val existing = if (idx >= 0) mutable.removeAt(idx) else null
+            val mergedAnime = mergeRichAnimeMetadata(anime, existing?.anime).let { base ->
+                if (totalLoadedEpisodes.isNotEmpty()) {
+                    val lastInt = totalLoadedEpisodes.lastOrNull()?.number?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull()
+                    val bestCount = lastInt?.takeIf { it > 0 } ?: totalLoadedEpisodes.size
+                    base.copy(releasedEpisodes = maxOf(base.releasedEpisodes, bestCount))
+                } else {
+                    base
+                }
+            }
+            val mergedEps = LinkedHashMap(existing?.episodesProgress ?: emptyMap())
+            val defaultEpDurationMs = episode.runtimeSeconds.takeIf { it > 0 }?.times(1000L)
+                ?: ((mergedAnime.runtimeMinutes?.takeIf { it > 0 } ?: if (mergedAnime.type.equals("Movie", true)) 95 else 24) * 60_000L)
+
+            if (watched) {
+                mergedEps[episode.number] = EpisodeProgress(
+                    episodeNum = episode.number,
+                    videoId = episode.videoId,
+                    positionMs = 0L,
+                    durationMs = defaultEpDurationMs,
+                    completed = true,
+                    updatedAt = nowMs,
+                )
+            } else {
+                mergedEps.remove(episode.number)
+            }
+
+            val head = recomputeHeadFromEpisodes(
+                existing = existing,
+                mergedEps = mergedEps,
+                anime = mergedAnime,
+                loadedEpisodes = totalLoadedEpisodes,
+            )
+            val prevStatus = existing?.trackerStatus
+            val nextStatus = when {
+                watched && (prevStatus == TrackerStatus.PLAN_TO_WATCH || prevStatus == TrackerStatus.ON_HOLD || prevStatus == TrackerStatus.DROPPED) -> null
+                !watched && prevStatus == TrackerStatus.COMPLETED -> TrackerStatus.WATCHING
+                !watched && mergedEps.isEmpty() && prevStatus == null -> TrackerStatus.PLAN_TO_WATCH
+                else -> prevStatus
+            }
+            val updated = WatchHistoryEntry(
+                anime = mergedAnime,
+                currentEpisodeNum = head.currentEpisodeNum,
+                currentVideoId = head.currentVideoId,
+                progressMs = head.progressMs,
+                durationMs = head.durationMs,
+                completed = head.completed,
+                isAtLatestEpisode = head.isAtLatestEpisode,
+                hiddenFromContinueWatching = if (watched) false else (existing?.hiddenFromContinueWatching ?: false),
+                updatedAt = if (watched) nowMs else (existing?.updatedAt ?: nowMs),
+                newEpisodeDetectedAt = if (head.isAtLatestEpisode) 0L else (existing?.newEpisodeDetectedAt ?: 0L),
+                episodesProgress = mergedEps,
+                trackerStatus = nextStatus,
+                userRating = existing?.userRating,
+                rewatchCount = existing?.rewatchCount ?: 0,
+                personalNote = existing?.personalNote.orEmpty(),
+                statusUpdatedAt = if (nextStatus != prevStatus) nowMs else (existing?.statusUpdatedAt ?: 0L),
+                metaUpdatedAt = existing?.metaUpdatedAt ?: 0L,
+            )
+            mutable.add(0, updated)
+            mutable
+        }
+    }
+
+    fun markEpisodesWatchedUpTo(
+        anime: AnimeItem,
+        episodes: List<EpisodeItem>,
+        upToIndexInclusive: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (episodes.isEmpty() || upToIndexInclusive < 0) return
+        val safeEnd = upToIndexInclusive.coerceAtMost(episodes.lastIndex)
+        store.update { current ->
+            val mutable = current.toMutableList()
+            val idx = mutable.indexOfFirst { it.uniqueKey == anime.uniqueKey }
+            val existing = if (idx >= 0) mutable.removeAt(idx) else null
+            val lastInt = episodes.lastOrNull()?.number?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull()
+            val bestCount = lastInt?.takeIf { it > 0 } ?: episodes.size
+            val mergedAnime = mergeRichAnimeMetadata(anime, existing?.anime).copy(
+                releasedEpisodes = maxOf(anime.releasedEpisodes, existing?.anime?.releasedEpisodes ?: 0, bestCount),
+            )
+            val mergedEps = LinkedHashMap(existing?.episodesProgress ?: emptyMap())
+            val fallbackDur = (mergedAnime.runtimeMinutes?.takeIf { it > 0 } ?: if (mergedAnime.type.equals("Movie", true)) 95 else 24) * 60_000L
+
+            for (i in 0..safeEnd) {
+                val ep = episodes[i]
+                val prev = mergedEps[ep.number]
+                if (prev?.completed != true) {
+                    val epDur = ep.runtimeSeconds.takeIf { it > 0 }?.times(1000L) ?: fallbackDur
+                    mergedEps[ep.number] = EpisodeProgress(
+                        episodeNum = ep.number,
+                        videoId = ep.videoId,
+                        positionMs = 0L,
+                        durationMs = epDur,
+                        completed = true,
+                        updatedAt = nowMs,
+                    )
+                }
+            }
+
+            val head = recomputeHeadFromEpisodes(
+                existing = existing,
+                mergedEps = mergedEps,
+                anime = mergedAnime,
+                loadedEpisodes = episodes,
+            )
+            val prevStatus = existing?.trackerStatus
+            val nextStatus = when (prevStatus) {
+                TrackerStatus.PLAN_TO_WATCH, TrackerStatus.ON_HOLD, TrackerStatus.DROPPED -> null
+                else -> prevStatus
+            }
+            val updated = WatchHistoryEntry(
+                anime = mergedAnime,
+                currentEpisodeNum = head.currentEpisodeNum,
+                currentVideoId = head.currentVideoId,
+                progressMs = head.progressMs,
+                durationMs = head.durationMs,
+                completed = head.completed,
+                isAtLatestEpisode = head.isAtLatestEpisode,
+                hiddenFromContinueWatching = false,
+                updatedAt = nowMs,
+                newEpisodeDetectedAt = if (head.isAtLatestEpisode) 0L else 0L,
+                episodesProgress = mergedEps,
+                trackerStatus = nextStatus,
+                userRating = existing?.userRating,
+                rewatchCount = existing?.rewatchCount ?: 0,
+                personalNote = existing?.personalNote.orEmpty(),
+                statusUpdatedAt = if (nextStatus != prevStatus) nowMs else (existing?.statusUpdatedAt ?: 0L),
+                metaUpdatedAt = existing?.metaUpdatedAt ?: 0L,
+            )
+            mutable.add(0, updated)
+            mutable
+        }
+    }
+
+    fun clearWatchedEpisodes(
+        anime: AnimeItem,
+        keepInWatchlist: Boolean = true,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        store.update { current ->
+            val mutable = current.toMutableList()
+            val idx = mutable.indexOfFirst { it.uniqueKey == anime.uniqueKey }
+            val existing = if (idx >= 0) mutable.removeAt(idx) else return@update current
+            val nextStatus = if (keepInWatchlist) TrackerStatus.PLAN_TO_WATCH else existing.trackerStatus
+            val updated = existing.copy(
+                currentEpisodeNum = "",
+                currentVideoId = "",
+                progressMs = 0L,
+                durationMs = 0L,
+                completed = false,
+                isAtLatestEpisode = false,
+                hiddenFromContinueWatching = false,
+                newEpisodeDetectedAt = 0L,
+                episodesProgress = emptyMap(),
+                trackerStatus = nextStatus,
+                statusUpdatedAt = nowMs,
+            )
+            mutable.add(idx.coerceIn(0, mutable.size), updated)
+            mutable
+        }
+    }
+
+    fun incrementNextEpisodeWatched(
+        anime: AnimeItem,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String? {
+        val existingBefore = getEntry(anime.uniqueKey)
+        val mergedAnimePre = mergeRichAnimeMetadata(anime, existingBefore?.anime)
+        val maxCompleted = existingBefore?.episodesProgress?.values
+            ?.filter { it.completed }
+            ?.mapNotNull { it.episodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() }
+            ?.maxOrNull()
+            ?: if (existingBefore?.completed == true) {
+                existingBefore.currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() ?: 0
+            } else {
+                0
+            }
+        val nextEpInt = maxCompleted + 1
+        val cap = mergedAnimePre.releasedEpisodes.takeIf { it > 0 }
+            ?: mergedAnimePre.totalEpisodes?.takeIf { it > 0 }
+        if (cap != null && nextEpInt > cap) return null
+
+        val nextEpStr = nextEpInt.toString()
+        val defaultDur = (mergedAnimePre.runtimeMinutes?.takeIf { it > 0 } ?: if (mergedAnimePre.type.equals("Movie", true)) 95 else 24) * 60_000L
+
+        store.update { current ->
+            val mutable = current.toMutableList()
+            val idx = mutable.indexOfFirst { it.uniqueKey == anime.uniqueKey }
+            val existing = if (idx >= 0) mutable.removeAt(idx) else null
+            val mergedAnime = mergeRichAnimeMetadata(anime, existing?.anime)
+            val mergedEps = LinkedHashMap(existing?.episodesProgress ?: emptyMap())
+            mergedEps[nextEpStr] = EpisodeProgress(
+                episodeNum = nextEpStr,
+                videoId = "",
+                positionMs = 0L,
+                durationMs = defaultDur,
+                completed = true,
+                updatedAt = nowMs,
+            )
+            val isAtLatest = (cap != null && nextEpInt >= cap) ||
+                (mergedAnime.type.equals("Movie", ignoreCase = true) && nextEpInt >= 1)
+            val prevStatus = existing?.trackerStatus
+            val nextStatus = when (prevStatus) {
+                TrackerStatus.PLAN_TO_WATCH, TrackerStatus.ON_HOLD, TrackerStatus.DROPPED -> null
+                else -> prevStatus
+            }
+            val updated = WatchHistoryEntry(
+                anime = mergedAnime,
+                currentEpisodeNum = nextEpStr,
+                currentVideoId = "",
+                progressMs = 0L,
+                durationMs = defaultDur,
+                completed = true,
+                isAtLatestEpisode = isAtLatest,
+                hiddenFromContinueWatching = false,
+                updatedAt = nowMs,
+                newEpisodeDetectedAt = 0L,
+                episodesProgress = mergedEps,
+                trackerStatus = nextStatus,
+                userRating = existing?.userRating,
+                rewatchCount = existing?.rewatchCount ?: 0,
+                personalNote = existing?.personalNote.orEmpty(),
+                statusUpdatedAt = if (nextStatus != prevStatus) nowMs else (existing?.statusUpdatedAt ?: 0L),
+                metaUpdatedAt = existing?.metaUpdatedAt ?: 0L,
+            )
+            mutable.add(0, updated)
+            mutable
+        }
+        return nextEpStr
     }
 
     fun remove(uniqueKey: String) {
@@ -303,12 +712,46 @@ class HistoryRepository(
                     } else {
                         maxOf(prev.newEpisodeDetectedAt, inc.newEpisodeDetectedAt)
                     }
+                    val mergedStatusUpdatedAt = maxOf(prev.statusUpdatedAt, inc.statusUpdatedAt)
+                    val mergedStatus = when {
+                        inc.statusUpdatedAt > prev.statusUpdatedAt -> inc.trackerStatus
+                        prev.statusUpdatedAt > inc.statusUpdatedAt -> prev.trackerStatus
+                        primary === inc -> inc.trackerStatus ?: prev.trackerStatus
+                        else -> prev.trackerStatus ?: inc.trackerStatus
+                    }
+                    val mergedMetaUpdatedAt = maxOf(prev.metaUpdatedAt, inc.metaUpdatedAt)
+                    val preferIncMeta = when {
+                        inc.metaUpdatedAt > prev.metaUpdatedAt -> true
+                        prev.metaUpdatedAt > inc.metaUpdatedAt -> false
+                        else -> primary === inc
+                    }
+                    val mergedRating = if (preferIncMeta) {
+                        inc.userRating ?: prev.userRating
+                    } else {
+                        prev.userRating ?: inc.userRating
+                    }
+                    val mergedRewatch = if (inc.metaUpdatedAt != prev.metaUpdatedAt) {
+                        if (preferIncMeta) inc.rewatchCount else prev.rewatchCount
+                    } else {
+                        maxOf(prev.rewatchCount, inc.rewatchCount)
+                    }
+                    val mergedNote = if (preferIncMeta) {
+                        inc.personalNote.ifBlank { prev.personalNote }
+                    } else {
+                        prev.personalNote.ifBlank { inc.personalNote }
+                    }
                     byKey[inc.uniqueKey] = primary.copy(
                         anime = mergedAnime,
                         hiddenFromContinueWatching = shouldHide,
                         updatedAt = maxOf(prev.updatedAt, inc.updatedAt),
                         newEpisodeDetectedAt = mergedDetectedAt,
                         episodesProgress = mergedEps,
+                        trackerStatus = mergedStatus,
+                        userRating = mergedRating,
+                        rewatchCount = mergedRewatch,
+                        personalNote = mergedNote,
+                        statusUpdatedAt = mergedStatusUpdatedAt,
+                        metaUpdatedAt = mergedMetaUpdatedAt,
                     )
                 }
             }
@@ -333,6 +776,62 @@ class HistoryRepository(
             }
         }
         return merged
+    }
+
+    private data class ComputedHead(
+        val currentEpisodeNum: String,
+        val currentVideoId: String,
+        val progressMs: Long,
+        val durationMs: Long,
+        val completed: Boolean,
+        val isAtLatestEpisode: Boolean,
+    )
+
+    private fun recomputeHeadFromEpisodes(
+        existing: WatchHistoryEntry?,
+        mergedEps: Map<String, EpisodeProgress>,
+        anime: AnimeItem,
+        loadedEpisodes: List<EpisodeItem> = emptyList(),
+    ): ComputedHead {
+        if (mergedEps.isEmpty()) {
+            return ComputedHead(
+                currentEpisodeNum = "",
+                currentVideoId = "",
+                progressMs = 0L,
+                durationMs = 0L,
+                completed = false,
+                isAtLatestEpisode = false,
+            )
+        }
+        val inProgressLatest = mergedEps.values
+            .filter { !it.completed && it.positionMs > 0L }
+            .maxByOrNull { it.updatedAt }
+        val highestCompleted = mergedEps.values
+            .filter { it.completed }
+            .maxWithOrNull(compareBy { SearchUtils.episodeSortKey(it.episodeNum) })
+        val chosen = when {
+            inProgressLatest != null && (highestCompleted == null || inProgressLatest.updatedAt >= highestCompleted.updatedAt) -> inProgressLatest
+            highestCompleted != null -> highestCompleted
+            else -> mergedEps.values.maxWithOrNull(compareBy { SearchUtils.episodeSortKey(it.episodeNum) })!!
+        }
+        val lastLoadedNum = loadedEpisodes.lastOrNull()?.number?.trim()
+        val chosenInt = chosen.episodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull()
+        val knownCap = lastLoadedNum?.split(".", "-")?.firstOrNull()?.toIntOrNull()
+            ?: anime.releasedEpisodes.takeIf { it > 0 }
+            ?: anime.totalEpisodes?.takeIf { it > 0 }
+        val isAtLatest = chosen.completed && (
+            (!lastLoadedNum.isNullOrBlank() && chosen.episodeNum.trim() == lastLoadedNum) ||
+                (chosenInt != null && knownCap != null && chosenInt >= knownCap) ||
+                (anime.type.equals("Movie", ignoreCase = true) && chosenInt == 1)
+            )
+        return ComputedHead(
+            currentEpisodeNum = chosen.episodeNum,
+            currentVideoId = chosen.videoId.ifBlank { existing?.currentVideoId.orEmpty() },
+            progressMs = if (chosen.completed) 0L else chosen.positionMs,
+            durationMs = chosen.durationMs,
+            completed = chosen.completed,
+            isAtLatestEpisode = isAtLatest,
+        )
     }
 
     private fun mergeRichAnimeMetadata(incoming: AnimeItem, previous: AnimeItem?): AnimeItem {

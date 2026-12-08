@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +77,7 @@ import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.formatTimeMs
 import com.carloj005.awanime.ui.components.BadgePill
 import com.carloj005.awanime.ui.theme.BadgeGreen
+import com.carloj005.awanime.ui.theme.StarAmber
 
 @Composable
 internal fun BoxScope.VerticalGestureHud(
@@ -315,6 +317,131 @@ internal fun BoxScope.NextEpisodeCountdownCard(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.SeasonCompletedRatingCard(
+    visible: Boolean,
+    isSeasonConcluded: Boolean,
+    savedRating: Int?,
+    controlsVisible: Boolean,
+    onSelectRating: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInHorizontally { it / 2 },
+        exit = fadeOut() + slideOutHorizontally { it / 2 },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 24.dp, bottom = if (controlsVisible) 96.dp else 28.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xEB151826),
+            shadowElevation = 10.dp,
+        ) {
+            Column(modifier = Modifier.padding(16.dp).width(264.dp)) {
+                if (savedRating != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = StarAmber,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = "Voto $savedRating/10 salvato!",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = StarAmber,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = if (isSeasonConcluded) "Stagione completata!" else "Sei in pari!",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Chiudi",
+                                tint = Color.White.copy(alpha = 0.7f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isSeasonConcluded) "Che voto dai a questa stagione?" else "Che voto dai finora?",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    listOf(1..5, 6..10).forEachIndexed { rowIdx, range ->
+                        if (rowIdx > 0) Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            range.forEach { score ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .clickable { onSelectRating(score) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = score.toString(),
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.align(Alignment.End).height(28.dp),
+                    ) {
+                        Text(
+                            text = "Più tardi",
+                            color = cs.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }

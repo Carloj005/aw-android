@@ -33,8 +33,8 @@ android {
     applicationId = "com.carloj005.awanime"
     minSdk = 26
     targetSdk = 36
-    versionCode = 16
-    versionName = "1.4.6"
+    versionCode = 17
+    versionName = "1.5.0"
     buildConfigField("String", "GITHUB_REPO", "\"Carloj005/aw-android\"")
     buildConfigField("String", "BUG_REPORT_ENDPOINT", "\"https://aw-anime-reports.carloj005.workers.dev/report\"")
   }

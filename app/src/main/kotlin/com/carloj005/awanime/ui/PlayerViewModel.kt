@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.carloj005.awanime.AwAnimeApp
+import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.EpisodeItem
 import com.carloj005.awanime.data.model.SkipKind
 import com.carloj005.awanime.data.model.SkipSegment
@@ -216,6 +217,18 @@ class PlayerViewModel(
     }
 
     fun getHistoryEntry(animeUniqueKey: String) = historyRepo.getEntry(animeUniqueKey)
+
+    fun getUserRating(animeUniqueKey: String): Int? = historyRepo.getEntry(animeUniqueKey)?.userRating
+
+    fun saveUserRating(anime: AnimeItem, rating: Int) {
+        val existing = historyRepo.getEntry(anime.uniqueKey)
+        historyRepo.updateTrackerMetadata(
+            anime = anime,
+            userRating = rating.coerceIn(1, 10),
+            rewatchCount = existing?.rewatchCount ?: 0,
+            personalNote = existing?.personalNote.orEmpty(),
+        )
+    }
 
     fun recordAutoSkip(kind: SkipKind, label: String, originPosMs: Long) {
         _state.update {

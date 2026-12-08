@@ -4,6 +4,17 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.5.0 — Tracker Serie Nativo Completo (Issue #10 — Fase 1)
+- **Nuovo Hub Tracker nella tab Libreria (`HistoryScreen`)**:
+  - 5 liste di stato (`In visione`, `Da vedere`, `Completati`, `In pausa`, `Abbandonati`) + vista `Tutti`, filtro rapido `Preferiti ❤️`, ordinamento (`Recenti`, `Titolo A-Z`, `Il mio voto ★`, `Progresso`), ricerca estesa anche alle note personali e toggle **`Raggruppa stagioni`** per raccogliere i franchise multi-stagione in card espandibili.
+  - Migrazione automatica trasparente dei dati `v1.4.6` (preferiti mai iniziati → `Da vedere`, stagioni concluse finite → `Completati`, anime ongoing in pari → `In visione` sotto la sezione *In pari — in attesa uscita*, titoli nascosti/interrotti → `In pausa`).
+  - **Banner Statistiche Profilo** (tempo totale visto in giorni/ore, episodi totali, serie completate, media voto) e tasto rapido **`+1 ep.`** sulle card + `TrackerEditBottomSheet` per modificare al volo stato, **voto personale `1–10 ★`**, **rewatch** e **nota personale**.
+- **Controlli Manuali in Scheda Anime & Player**:
+  - Card Tracker dedicata in `DetailScreen`, spunta `✓` indipendente su ogni singolo episodio senza avviare il video, azioni rapide *"Segna visti fino a Ep. X"*, *"Segna tutta la stagione vista"* e *"Azzera episodi visti"*.
+  - `SeasonCompletedRatingCard` a fine stagione nel Player per assegnare al volo il voto `1–10 ★`.
+- **Sync-Ready (`v1.6.0`), Backup `v3` & Suite TV `.zip`**:
+  - Timestamp granulari (`statusUpdatedAt`, `metaUpdatedAt`) e merge LWW in `HistoryRepository`, backup JSON `schemaVersion = 3` retrocompatibile con `v2`, e import/export `.zip` Suite TV aggiornato con `rating`, `rewatchCount`, `isWatchlisted` e `isStopped`; serie `DROPPED` escluse di default da notifiche e calendario.
+
 ## Novità v1.4.6 — Fix Nuovi Episodi in "Continua a guardare" & Ricerca nella Libreria (Issues #8, #9)
 - **Fix nuovi episodi settimanali in Home "Continua a guardare" (Issue #8)**:
   - `AppViewModel.loadHome` attende ora `historyRepo.awaitLoaded()` prima del sync, scarica in parallelo anche `/api/calendar` (scaldando subito la tab *Uscite*), sincronizza entrambe le varianti `SUB` e `ITA` esposte da `variants` (anche quando il calendario ha una sola voce `isDub=false`, come *Tougen Anki*), effettua un controllo leggero sugli ongoing non presenti nel feed e aggiorna silenziosamente su `ON_RESUME` dopo 15 minuti di inattività.

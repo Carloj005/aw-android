@@ -317,6 +317,7 @@ object SearchUtils {
     fun <T> filterLibraryItems(
         items: List<T>,
         rawQuery: String,
+        extraTextSelector: ((T) -> String)? = null,
         animeSelector: (T) -> AnimeItem,
     ): List<T> {
         val trimmed = rawQuery.trim()
@@ -338,6 +339,7 @@ object SearchUtils {
 
         val matched = items.mapIndexedNotNull { idx, item ->
             val anime = animeSelector(item)
+            val extraNorm = extraTextSelector?.invoke(item)?.let { normalizeSearchText(it) }.orEmpty()
             val titleFields = listOfNotNull(
                 anime.title,
                 anime.titleIt,
@@ -349,6 +351,9 @@ object SearchUtils {
                 normalizedTitles.forEach { t -> addAll(t.split(" ").filter { it.isNotEmpty() }) }
                 anime.genres.forEach { g ->
                     addAll(normalizeSearchText(g).split(" ").filter { it.isNotEmpty() })
+                }
+                if (extraNorm.isNotEmpty()) {
+                    addAll(extraNorm.split(" ").filter { it.isNotEmpty() })
                 }
             }
             val exactAudioTokens = if (anime.isDub) setOf("ita", "dub", "doppiato") else setOf("sub")
@@ -377,13 +382,13 @@ object SearchUtils {
                     continue
                 }
 
-                // Tier 2: Every token matches a title/genre token (or exact audio token like "ita"/"sub")
+                // Tier 2: Every token matches a title/genre/note token (or exact audio token like "ita"/"sub")
                 val allTokensMatch = queryTokens.isNotEmpty() && queryTokens.all { qt ->
                     qt in exactAudioTokens || titleAndGenreTokens.any { st ->
                         st == qt || (qt.length >= 2 && st.startsWith(qt))
                     }
                 }
-                if (allTokensMatch) {
+                if (allTokensMatch || (extraNorm.isNotEmpty() && queryVariant in extraNorm)) {
                     bestTier = min(bestTier, 2)
                     bestScore = max(bestScore, 0.88)
                     continue

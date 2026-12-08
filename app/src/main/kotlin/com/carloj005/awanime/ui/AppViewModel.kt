@@ -38,6 +38,7 @@ import com.carloj005.awanime.data.model.SearchFilter
 import com.carloj005.awanime.data.model.SearchSortOrder
 import com.carloj005.awanime.data.model.SearchTypeFilter
 import com.carloj005.awanime.data.model.TrackedNotificationPrefs
+import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.UpdateInfo
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.resolveResumeTarget
@@ -1030,7 +1031,79 @@ class AppViewModel(
 
     fun removeFavorite(uniqueKey: String) = favoritesRepo.remove(uniqueKey)
     fun removeHistory(uniqueKey: String) = historyRepo.remove(uniqueKey)
+    fun removeFromTracker(uniqueKey: String) {
+        historyRepo.remove(uniqueKey)
+        favoritesRepo.remove(uniqueKey)
+    }
     fun hideFromContinueWatching(uniqueKey: String) = historyRepo.hideFromContinueWatching(uniqueKey)
+
+    fun setAnimeTrackerStatus(
+        anime: AnimeItem,
+        status: TrackerStatus?,
+        loadedEpisodes: List<EpisodeItem> = emptyList(),
+    ) {
+        historyRepo.setTrackerStatus(anime = anime, status = status, loadedEpisodes = loadedEpisodes)
+    }
+
+    fun saveAnimeTrackerMetadata(
+        anime: AnimeItem,
+        rating: Int?,
+        rewatchCount: Int,
+        note: String,
+    ) {
+        historyRepo.updateTrackerMetadata(
+            anime = anime,
+            userRating = rating,
+            rewatchCount = rewatchCount,
+            personalNote = note,
+        )
+    }
+
+    fun toggleEpisodeWatched(
+        anime: AnimeItem,
+        episode: EpisodeItem,
+        watched: Boolean,
+        allEpisodes: List<EpisodeItem>,
+    ) {
+        historyRepo.setEpisodeWatched(
+            anime = anime,
+            episode = episode,
+            watched = watched,
+            totalLoadedEpisodes = allEpisodes,
+        )
+    }
+
+    fun markEpisodesWatchedUpTo(
+        anime: AnimeItem,
+        episodes: List<EpisodeItem>,
+        index: Int,
+    ) {
+        historyRepo.markEpisodesWatchedUpTo(
+            anime = anime,
+            episodes = episodes,
+            upToIndexInclusive = index,
+        )
+    }
+
+    fun markAllSeasonWatched(anime: AnimeItem, episodes: List<EpisodeItem>) {
+        if (episodes.isNotEmpty()) {
+            historyRepo.setTrackerStatus(
+                anime = anime,
+                status = TrackerStatus.COMPLETED,
+                loadedEpisodes = episodes,
+            )
+        } else {
+            historyRepo.setTrackerStatus(anime = anime, status = TrackerStatus.COMPLETED)
+        }
+    }
+
+    fun clearAnimeWatchedEpisodes(anime: AnimeItem) {
+        historyRepo.clearWatchedEpisodes(anime = anime, keepInWatchlist = true)
+    }
+
+    fun incrementEpisodeFromTracker(anime: AnimeItem): String? {
+        return historyRepo.incrementNextEpisodeWatched(anime = anime)
+    }
 
     fun enqueueDownload(anime: AnimeItem, episode: EpisodeItem) = downloadRepo.enqueueDownload(anime, episode)
     fun retryDownload(entry: DownloadEntry) = downloadRepo.retryDownload(entry)
@@ -1557,12 +1630,15 @@ class AppViewModel(
                                         knownEpCount = knownEpCount,
                                         watchedTimestamps = flatTimestamps,
                                         hiddenFromContinueWatching = hideInContinueWatching,
+                                        trackerStatus = if (hideInContinueWatching) TrackerStatus.ON_HOLD else null,
+                                        userRating = first.userRating,
+                                        rewatchCount = first.rewatchCount,
                                     )
                                     if (entry != null) {
                                         mergedHistory.add(entry)
                                         matchedEpisodesCount += entry.episodesProgress.size
                                         anySeasonMatched = true
-                                        if (first.isFavorite || first.isWatchlisted) {
+                                        if (first.isFavorite) {
                                             mergedFavorites.add(singleContinuousTarget)
                                             syncedFavoriteKeys.add(singleContinuousTarget.uniqueKey)
                                         }
@@ -1586,9 +1662,35 @@ class AppViewModel(
                                 if (matchedCours.isEmpty()) continue
 
                                 if (seasonRow.watchedEpisodes.isEmpty()) {
-                                    if (seasonRow.isFavorite || seasonRow.isWatchlisted) {
-                                        mergedFavorites.add(matchedCours.first())
-                                        syncedFavoriteKeys.add(matchedCours.first().uniqueKey)
+                                    val targetAnime = matchedCours.first()
+                                    if (seasonRow.isFavorite) {
+                                        mergedFavorites.add(targetAnime)
+                                        syncedFavoriteKeys.add(targetAnime.uniqueKey)
+                                    }
+                                    if (seasonRow.isWatchlisted || seasonRow.isStopped || seasonRow.userRating != null) {
+                                        val importedStatus = when {
+                                            seasonRow.isStopped -> TrackerStatus.ON_HOLD
+                                            seasonRow.isWatchlisted -> TrackerStatus.PLAN_TO_WATCH
+                                            else -> TrackerStatus.PLAN_TO_WATCH
+                                        }
+                                        mergedHistory.add(
+                                            WatchHistoryEntry(
+                                                anime = targetAnime,
+                                                currentEpisodeNum = "",
+                                                currentVideoId = "",
+                                                completed = false,
+                                                isAtLatestEpisode = false,
+                                                hiddenFromContinueWatching = seasonRow.isStopped,
+                                                updatedAt = seasonRow.lastWatchedAtMs,
+                                                trackerStatus = importedStatus,
+                                                userRating = seasonRow.userRating,
+                                                rewatchCount = seasonRow.rewatchCount,
+                                                statusUpdatedAt = seasonRow.lastWatchedAtMs,
+                                                metaUpdatedAt = if (seasonRow.userRating != null || seasonRow.rewatchCount > 0) seasonRow.lastWatchedAtMs else 0L,
+                                            )
+                                        )
+                                        anySeasonMatched = true
+                                    } else if (seasonRow.isFavorite) {
                                         anySeasonMatched = true
                                     }
                                     continue
@@ -1666,11 +1768,16 @@ class AppViewModel(
                                                 hiddenFromContinueWatching = hideInContinueWatching,
                                                 updatedAt = latestTs,
                                                 episodesProgress = epMap,
+                                                trackerStatus = if (hideInContinueWatching) TrackerStatus.ON_HOLD else null,
+                                                userRating = seasonRow.userRating,
+                                                rewatchCount = seasonRow.rewatchCount,
+                                                statusUpdatedAt = if (hideInContinueWatching) latestTs else 0L,
+                                                metaUpdatedAt = if (seasonRow.userRating != null || seasonRow.rewatchCount > 0) latestTs else 0L,
                                             )
                                         )
                                         matchedEpisodesCount += epMap.size
                                         anySeasonMatched = true
-                                        if (seasonRow.isFavorite || seasonRow.isWatchlisted) {
+                                        if (seasonRow.isFavorite) {
                                             mergedFavorites.add(courAnime)
                                             syncedFavoriteKeys.add(courAnime.uniqueKey)
                                         }
@@ -1745,6 +1852,9 @@ class AppViewModel(
         knownEpCount: Int,
         watchedTimestamps: List<Long>,
         hiddenFromContinueWatching: Boolean = false,
+        trackerStatus: TrackerStatus? = null,
+        userRating: Int? = null,
+        rewatchCount: Int = 0,
     ): WatchHistoryEntry? {
         if (watchedTimestamps.isEmpty()) return null
         val totalAvailable = knownEpCount.takeIf { it > 0 }
@@ -1781,6 +1891,11 @@ class AppViewModel(
             hiddenFromContinueWatching = hiddenFromContinueWatching,
             updatedAt = maxTs,
             episodesProgress = epMap,
+            trackerStatus = trackerStatus,
+            userRating = userRating,
+            rewatchCount = rewatchCount,
+            statusUpdatedAt = if (trackerStatus != null) maxTs else 0L,
+            metaUpdatedAt = if (userRating != null || rewatchCount > 0) maxTs else 0L,
         )
     }
 
@@ -2031,7 +2146,7 @@ class AppViewModel(
 
     fun buildBackupJson(): String {
         val data = AppBackupData(
-            schemaVersion = 2,
+            schemaVersion = 3,
             exportedAt = System.currentTimeMillis(),
             settings = settings.value,
             history = history.value,

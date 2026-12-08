@@ -3,6 +3,18 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.5.0
+
+✨ Novità
+• Nuovo Tracker serie nativo nella Libreria: organizza tutti i tuoi anime in 5 liste (In visione, Da vedere, Completati, In pausa, Abbandonati) con filtro rapido Preferiti e migrazione automatica di cronologia e preferiti esistenti.
+• Divisione intelligente in In visione: trovi subito in alto gli anime con nuovi episodi pronti e sotto quelli in pari in attesa della prossima uscita settimanale.
+• Controlli rapidi sugli episodi: spunta o deseleziona a mano i singoli episodi nella scheda anime, segna visti fino a un episodio o l'intera stagione, oppure usa il nuovo tasto +1 ep. direttamente nella Libreria.
+• Statistiche profilo, voti e note: nuovo riepilogo con tempo totale visto, episodi, serie completate e media voto; puoi assegnare un voto da 1 a 10, contare i rewatch, scrivere note personali e raggruppare le stagioni dello stesso anime.
+• Invito rapido al voto a fine stagione nel player e sincronizzazione completa di voti, rewatch, watchlist e serie in pausa con l'archivio di Suite TV.
+
+🛠️ Correzioni
+• Le serie segnate come In pausa, Abbandonate o Da vedere restano escluse da Continua a guardare in Home, e le serie Abbandonate non inviano più notifiche di default.
+
 ## v1.4.6
 
 ✨ Novità

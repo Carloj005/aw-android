@@ -31,14 +31,20 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
@@ -48,6 +54,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -71,6 +79,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +91,7 @@ import com.carloj005.awanime.data.model.DownloadEntry
 import com.carloj005.awanime.data.model.DownloadStatus
 import com.carloj005.awanime.data.model.EpisodeItem
 import com.carloj005.awanime.data.model.EpisodeProgress
+import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.formatTimeMs
 import com.carloj005.awanime.data.model.resolveResumeTarget
@@ -111,6 +121,12 @@ fun DetailScreen(
     onSwitchLanguage: (Boolean) -> Unit,
     onPlayEpisode: (AnimeItem, List<EpisodeItem>, Int) -> Unit,
     onDownloadEpisode: (AnimeItem, EpisodeItem) -> Unit,
+    onSetTrackerStatus: (AnimeItem, TrackerStatus?, List<EpisodeItem>) -> Unit = { _, _, _ -> },
+    onSaveTrackerMetadata: (AnimeItem, Int?, Int, String) -> Unit = { _, _, _, _ -> },
+    onToggleEpisodeWatched: (AnimeItem, EpisodeItem, Boolean, List<EpisodeItem>) -> Unit = { _, _, _, _ -> },
+    onMarkEpisodesWatchedUpTo: (AnimeItem, List<EpisodeItem>, Int) -> Unit = { _, _, _ -> },
+    onMarkAllSeasonWatched: (AnimeItem, List<EpisodeItem>) -> Unit = { _, _ -> },
+    onClearWatchedEpisodes: (AnimeItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val anime = state.anime ?: return
@@ -118,6 +134,34 @@ fun DetailScreen(
     val cs = MaterialTheme.colorScheme
     var plotExpanded by remember(anime.uniqueKey) { mutableStateOf(false) }
     var selectedRangeIndex by remember(anime.uniqueKey) { mutableIntStateOf(0) }
+    var showTrackerSheet by remember(anime.uniqueKey) { mutableStateOf(false) }
+    var showEpisodesMenu by remember(anime.uniqueKey) { mutableStateOf(false) }
+
+    val effectiveStatus = remember(historyEntry, isFavorite) {
+        historyEntry?.effectiveTrackerStatus ?: if (isFavorite) TrackerStatus.PLAN_TO_WATCH else null
+    }
+    val watchedInSeasonCount = remember(state.episodes, historyEntry) {
+        val progressMap = historyEntry?.episodesProgress.orEmpty()
+        state.episodes.count { progressMap[it.number]?.completed == true }
+    }
+
+    if (showTrackerSheet) {
+        TrackerEditBottomSheet(
+            anime = anime,
+            currentStatus = effectiveStatus,
+            currentRating = historyEntry?.userRating,
+            currentRewatchCount = historyEntry?.rewatchCount ?: 0,
+            currentNote = historyEntry?.personalNote.orEmpty(),
+            onDismiss = { showTrackerSheet = false },
+            onSave = { newStatus, newRating, newRewatch, newNote ->
+                if (newStatus != effectiveStatus || historyEntry == null) {
+                    onSetTrackerStatus(anime, newStatus, state.episodes)
+                }
+                onSaveTrackerMetadata(anime, newRating, newRewatch, newNote)
+                showTrackerSheet = false
+            },
+        )
+    }
 
     val chunkSize = 100
     val episodeChunks = remember(state.episodes) {
@@ -385,6 +429,18 @@ fun DetailScreen(
                             Text(resumeTarget.detailCtaLabel(), fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    DetailTrackerCard(
+                        status = effectiveStatus,
+                        userRating = historyEntry?.userRating,
+                        rewatchCount = historyEntry?.rewatchCount ?: 0,
+                        personalNote = historyEntry?.personalNote.orEmpty(),
+                        watchedCount = watchedInSeasonCount,
+                        totalEpisodes = state.episodes.size,
+                        onClick = { showTrackerSheet = true },
+                    )
                 }
             }
 
@@ -681,15 +737,70 @@ fun DetailScreen(
                 }
             }
 
-            // Header Episodi + Selettore Range
+            // Header Episodi + Selettore Range + Azioni Tracker rapide
             item {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text(
-                        text = "Episodi (${state.episodes.size})",
-                        color = cs.onBackground,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Episodi (${state.episodes.size})",
+                                color = cs.onBackground,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            if (state.episodes.isNotEmpty() && watchedInSeasonCount > 0) {
+                                BadgePill(
+                                    text = "$watchedInSeasonCount/${state.episodes.size} visti",
+                                    backgroundColor = BadgeGreen.copy(alpha = 0.18f),
+                                    contentColor = BadgeGreen,
+                                )
+                            }
+                        }
+                        if (state.episodes.isNotEmpty()) {
+                            Box {
+                                IconButton(
+                                    onClick = { showEpisodesMenu = true },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Azioni tracker episodi",
+                                        tint = cs.onSurfaceVariant,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showEpisodesMenu,
+                                    onDismissRequest = { showEpisodesMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Segna tutta la stagione vista", fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.DoneAll, contentDescription = null, tint = BadgeGreen)
+                                        },
+                                        onClick = {
+                                            showEpisodesMenu = false
+                                            onMarkAllSeasonWatched(anime, state.episodes)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Azzera episodi visti") },
+                                        enabled = watchedInSeasonCount > 0 || (historyEntry?.episodesProgress?.isNotEmpty() == true),
+                                        onClick = {
+                                            showEpisodesMenu = false
+                                            onClearWatchedEpisodes(anime)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (episodeChunks.size > 1) {
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -758,10 +869,147 @@ fun DetailScreen(
                             progress = epProgress,
                             downloadEntry = dlEntry,
                             onPlay = { onPlayEpisode(anime, state.episodes, globalIdx) },
+                            onToggleWatched = {
+                                val currentlyWatched = epProgress?.completed == true
+                                onToggleEpisodeWatched(anime, episode, !currentlyWatched, state.episodes)
+                            },
+                            onMarkWatchedUpToHere = {
+                                onMarkEpisodesWatchedUpTo(anime, state.episodes, globalIdx)
+                            },
                             onDownload = { onDownloadEpisode(anime, episode) },
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailTrackerCard(
+    status: TrackerStatus?,
+    userRating: Int?,
+    rewatchCount: Int,
+    personalNote: String,
+    watchedCount: Int,
+    totalEpisodes: Int,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (status != null) cs.primaryContainer else cs.surfaceContainerHigh)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (status != null) Icons.Rounded.CheckCircle else Icons.Rounded.BookmarkAdd,
+                            contentDescription = null,
+                            tint = if (status != null) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = status?.label ?: "Aggiungi al Tracker",
+                            color = if (status != null) cs.onPrimaryContainer else cs.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (userRating != null) StarAmber.copy(alpha = 0.18f) else cs.surfaceContainerHigh)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = if (userRating != null) StarAmber else cs.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = if (userRating != null) "$userRating/10" else "Vota",
+                            color = cs.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    if (rewatchCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(cs.tertiaryContainer)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Repeat,
+                                contentDescription = null,
+                                tint = cs.onTertiaryContainer,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "×$rewatchCount",
+                                color = cs.onTertiaryContainer,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    if (totalEpisodes > 0 && watchedCount > 0) {
+                        BadgePill(
+                            text = "$watchedCount/$totalEpisodes ep",
+                            backgroundColor = BadgeGreen.copy(alpha = 0.16f),
+                            contentColor = BadgeGreen,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Modifica tracker",
+                    tint = cs.primary,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .size(18.dp),
+                )
+            }
+            if (personalNote.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "\"$personalNote\"",
+                    color = cs.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -773,9 +1021,14 @@ private fun EpisodeRow(
     progress: EpisodeProgress?,
     downloadEntry: DownloadEntry?,
     onPlay: () -> Unit,
+    onToggleWatched: () -> Unit,
+    onMarkWatchedUpToHere: () -> Unit,
     onDownload: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    var rowMenuOpen by remember(episode.number) { mutableStateOf(false) }
+    val isWatched = progress?.completed == true
+
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
@@ -794,24 +1047,25 @@ private fun EpisodeRow(
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(
-                            if (progress?.completed == true) BadgeGreen.copy(alpha = 0.18f)
-                            else cs.primaryContainer
-                        ),
+                            if (isWatched) BadgeGreen.copy(alpha = 0.18f)
+                            else cs.surfaceContainerHigh
+                        )
+                        .clickable(onClick = onToggleWatched),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (progress?.completed == true) {
+                    if (isWatched) {
                         Icon(
                             Icons.Rounded.CheckCircle,
-                            contentDescription = "Visto",
+                            contentDescription = "Segna episodio come non visto",
                             tint = BadgeGreen,
                             modifier = Modifier.size(22.dp),
                         )
                     } else {
                         Icon(
-                            Icons.Rounded.PlayArrow,
-                            contentDescription = "Riproduci",
-                            tint = cs.onPrimaryContainer,
-                            modifier = Modifier.size(24.dp),
+                            Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = "Segna episodio come visto",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -839,8 +1093,8 @@ private fun EpisodeRow(
                         if (episode.runtimeSeconds > 0) add("${episode.runtimeSeconds / 60} min")
                         if (progress != null && !progress.completed && progress.positionMs > 0L) {
                             add("Riprendi da ${formatTimeMs(progress.positionMs)}")
-                        } else if (progress?.completed == true) {
-                            add("Completato")
+                        } else if (isWatched) {
+                            add("Visto")
                         }
                         if (downloadEntry?.status == DownloadStatus.COMPLETED) {
                             add("Offline pronto")
@@ -886,6 +1140,42 @@ private fun EpisodeRow(
                                 tint = cs.onSurfaceVariant,
                             )
                         }
+                    }
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { rowMenuOpen = true },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Opzioni episodio",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = rowMenuOpen,
+                        onDismissRequest = { rowMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isWatched) "Segna come non visto" else "Segna come visto") },
+                            onClick = {
+                                rowMenuOpen = false
+                                onToggleWatched()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Segna visti fino a Ep. ${episode.number}", fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.DoneAll, contentDescription = null, tint = BadgeGreen)
+                            },
+                            onClick = {
+                                rowMenuOpen = false
+                                onMarkWatchedUpToHere()
+                            },
+                        )
                     }
                 }
             }

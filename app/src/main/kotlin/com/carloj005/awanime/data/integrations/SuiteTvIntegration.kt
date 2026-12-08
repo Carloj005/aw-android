@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import com.carloj005.awanime.data.model.AnimeItem
+import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.network.SearchUtils
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -90,6 +92,8 @@ data class SuiteTvImportedShow(
     val watchedEpisodes: Set<Int> = emptySet(),
     val episodeTimestampsMs: Map<Int, Long> = emptyMap(),
     val lastWatchedAtMs: Long = System.currentTimeMillis(),
+    val userRating: Int? = null,
+    val rewatchCount: Int = 0,
 )
 
 /**
@@ -509,6 +513,10 @@ object SuiteTvIntegration {
             val tmdbId: Int?,
             val title: String,
             var isFavorite: Boolean,
+            var isWatchlisted: Boolean = false,
+            var isStopped: Boolean = false,
+            var userRating: Int? = null,
+            var rewatchCount: Int = 0,
             val watchedBySeasonEp: LinkedHashMap<Pair<Int, Int>, Long> = linkedMapOf(),
         )
 
@@ -518,6 +526,10 @@ object SuiteTvIntegration {
             val title: String,
             val year: Int?,
             var isFavorite: Boolean,
+            var isWatchlisted: Boolean = false,
+            var isStopped: Boolean = false,
+            var userRating: Int? = null,
+            var rewatchCount: Int = 0,
             var watchedAt: Long?,
         )
 
@@ -535,6 +547,9 @@ object SuiteTvIntegration {
             val cleanTitle = target.canonicalTitle?.takeIf { it.isNotBlank() }
                 ?: cleanTitleForSuiteTv(entry.anime.title).ifBlank { entry.anime.title.trim() }
             val isFav = entry.uniqueKey in favoriteKeys
+            val status = entry.effectiveTrackerStatus
+            val entryWatchlisted = status == TrackerStatus.PLAN_TO_WATCH
+            val entryStopped = status == TrackerStatus.ON_HOLD || status == TrackerStatus.DROPPED
 
             if (entry.anime.type.equals("Movie", ignoreCase = true)) {
                 val completedEp = entry.episodesProgress.values.firstOrNull { it.completed }
@@ -548,10 +563,18 @@ object SuiteTvIntegration {
                         title = cleanTitle,
                         year = entry.anime.year,
                         isFavorite = isFav,
+                        isWatchlisted = entryWatchlisted,
+                        isStopped = entryStopped,
+                        userRating = entry.userRating,
+                        rewatchCount = entry.rewatchCount,
                         watchedAt = watchedAt,
                     )
                 } else {
                     prev.isFavorite = prev.isFavorite || isFav
+                    prev.isWatchlisted = prev.isWatchlisted || entryWatchlisted
+                    prev.isStopped = prev.isStopped || entryStopped
+                    if (entry.userRating != null) prev.userRating = entry.userRating
+                    prev.rewatchCount = maxOf(prev.rewatchCount, entry.rewatchCount)
                     if (watchedAt != null && (prev.watchedAt == null || watchedAt > prev.watchedAt!!)) {
                         prev.watchedAt = watchedAt
                     }
@@ -566,9 +589,17 @@ object SuiteTvIntegration {
                     tmdbId = target.tmdbId,
                     title = cleanTitle,
                     isFavorite = isFav,
+                    isWatchlisted = entryWatchlisted,
+                    isStopped = entryStopped,
+                    userRating = entry.userRating,
+                    rewatchCount = entry.rewatchCount,
                 )
             }
             bucket.isFavorite = bucket.isFavorite || isFav
+            if (entryWatchlisted && bucket.watchedBySeasonEp.isEmpty()) bucket.isWatchlisted = true
+            if (entryStopped) bucket.isStopped = true
+            if (entry.userRating != null) bucket.userRating = entry.userRating
+            bucket.rewatchCount = maxOf(bucket.rewatchCount, entry.rewatchCount)
 
             for (ep in entry.episodesProgress.values.filter { it.completed }) {
                 val epNum = ep.episodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() ?: continue
@@ -581,6 +612,9 @@ object SuiteTvIntegration {
                 if (prevTs == null || ts > prevTs) {
                     bucket.watchedBySeasonEp[key] = ts
                 }
+            }
+            if (bucket.watchedBySeasonEp.isNotEmpty() && !entryWatchlisted) {
+                bucket.isWatchlisted = false
             }
         }
 
@@ -599,6 +633,7 @@ object SuiteTvIntegration {
                         title = cleanTitle,
                         year = fav.year,
                         isFavorite = true,
+                        isWatchlisted = true,
                         watchedAt = null,
                     )
                 )
@@ -609,6 +644,7 @@ object SuiteTvIntegration {
                         tmdbId = target.tmdbId,
                         title = cleanTitle,
                         isFavorite = true,
+                        isWatchlisted = true,
                     )
                 }
                 bucket.isFavorite = true
@@ -627,9 +663,11 @@ object SuiteTvIntegration {
                     if (show.tmdbId != null) put("realTmdbId", show.tmdbId) else put("realTmdbId", JsonNull)
                     put("title", show.title)
                     put("isFavorite", show.isFavorite)
-                    put("isWatchlisted", show.watchedBySeasonEp.isEmpty())
-                    put("isStopped", false)
+                    put("isWatchlisted", show.isWatchlisted || (show.watchedBySeasonEp.isEmpty() && !show.isStopped))
+                    put("isStopped", show.isStopped)
                     put("isHidden", false)
+                    if (show.userRating != null) put("rating", show.userRating) else put("rating", JsonNull)
+                    put("rewatchCount", show.rewatchCount)
                     putJsonArray("watched") {
                         for ((seasonEp, ts) in sortedWatched) {
                             add(
@@ -638,7 +676,7 @@ object SuiteTvIntegration {
                                     put("number", seasonEp.second)
                                     put("watchedAt", ts)
                                     put("rating", JsonNull)
-                                    put("rewatchCount", 0)
+                                    put("rewatchCount", show.rewatchCount)
                                     putJsonArray("rewatchDates") {}
                                     put("name", JsonNull)
                                     put("tvdbEpisodeId", JsonNull)
@@ -665,11 +703,13 @@ object SuiteTvIntegration {
                     if (movie.tmdbId != null) put("realTmdbId", movie.tmdbId) else put("realTmdbId", JsonNull)
                     put("title", movie.title)
                     put("isFavorite", movie.isFavorite)
+                    put("isWatchlisted", movie.isWatchlisted)
+                    put("isStopped", movie.isStopped)
                     put("isHidden", false)
                     if (movie.watchedAt != null) put("watchedAt", movie.watchedAt) else put("watchedAt", JsonNull)
-                    put("rating", JsonNull)
+                    if (movie.userRating != null) put("rating", movie.userRating) else put("rating", JsonNull)
                     if (movie.year != null) put("year", movie.year) else put("year", JsonNull)
-                    put("rewatchCount", 0)
+                    put("rewatchCount", movie.rewatchCount)
                     putJsonArray("rewatchDates") {}
                     putJsonArray("emotions") {}
                     put("favoriteCharacterId", JsonNull)
@@ -887,9 +927,12 @@ object SuiteTvIntegration {
             val isWatchlisted = obj.boolField("isWatchlisted") ?: false
             val isStopped = obj.boolField("isStopped") ?: false
             val isHidden = obj.boolField("isHidden") ?: false
+            val topRating = normalizeImportedRating(obj.doubleField("rating"))
+            var maxRewatchCount = (obj.intField("rewatchCount") ?: 0).coerceAtLeast(0)
 
             val watchedArr = obj["watched"] as? JsonArray
             val bySeason = LinkedHashMap<Int, LinkedHashMap<Int, Long>>()
+            val epRatings = mutableListOf<Int>()
 
             if (watchedArr != null) {
                 for (wEl in watchedArr) {
@@ -899,6 +942,8 @@ object SuiteTvIntegration {
                     val epNum = wObj.intField("number") ?: continue
                     if (epNum <= 0) continue
                     val watchedAtMs = wObj.longField("watchedAt")?.takeIf { it > 0L } ?: now
+                    wObj.intField("rewatchCount")?.let { if (it > maxRewatchCount) maxRewatchCount = it }
+                    normalizeImportedRating(wObj.doubleField("rating"))?.let { epRatings.add(it) }
                     val seasonMap = bySeason.getOrPut(season) { linkedMapOf() }
                     val prev = seasonMap[epNum]
                     if (prev == null || watchedAtMs > prev) {
@@ -906,6 +951,9 @@ object SuiteTvIntegration {
                     }
                 }
             }
+
+            val resolvedRating = topRating
+                ?: epRatings.takeIf { it.isNotEmpty() }?.average()?.let { kotlin.math.round(it).toInt().coerceIn(1, 10) }
 
             if (bySeason.isNotEmpty()) {
                 for ((season, epMap) in bySeason) {
@@ -924,10 +972,12 @@ object SuiteTvIntegration {
                             watchedEpisodes = epMap.keys.toSortedSet(),
                             episodeTimestampsMs = epMap,
                             lastWatchedAtMs = maxTs,
+                            userRating = resolvedRating,
+                            rewatchCount = maxRewatchCount,
                         )
                     )
                 }
-            } else if ((isFavorite || isWatchlisted) && !isHidden && !isStopped) {
+            } else if ((isFavorite || isWatchlisted || isStopped) && !isHidden) {
                 result.add(
                     SuiteTvImportedShow(
                         title = title,
@@ -936,11 +986,13 @@ object SuiteTvIntegration {
                         isMovie = false,
                         isFavorite = isFavorite,
                         isWatchlisted = isWatchlisted,
-                        isStopped = false,
+                        isStopped = isStopped,
                         isHidden = false,
                         seasonNumber = 1,
                         watchedEpisodes = emptySet(),
                         lastWatchedAtMs = now,
+                        userRating = resolvedRating,
+                        rewatchCount = maxRewatchCount,
                     )
                 )
             }
@@ -961,14 +1013,18 @@ object SuiteTvIntegration {
             val title = obj.strField("title") ?: continue
             val watchedAt = obj.longField("watchedAt")?.takeIf { it > 0L }
             val isFavorite = obj.boolField("isFavorite") ?: false
+            val isWatchlisted = obj.boolField("isWatchlisted") ?: (watchedAt == null)
+            val isStopped = obj.boolField("isStopped") ?: false
             val isHidden = obj.boolField("isHidden") ?: false
-            if (watchedAt == null && !isFavorite) continue
+            if (watchedAt == null && !isFavorite && !isWatchlisted && !isStopped) continue
             if (isHidden) continue
 
             val tvdbId = obj.intField("tvdbId")?.takeIf { it > 0 }
                 ?: idStr.substringAfter("movie:tvdb:", "").toIntOrNull()?.takeIf { it > 0 }
             val tmdbId = obj.intField("realTmdbId")?.takeIf { it > 0 }
             val year = obj.intField("year")
+            val movieRating = normalizeImportedRating(obj.doubleField("rating"))
+            val rewatchCount = (obj.intField("rewatchCount") ?: 0).coerceAtLeast(0)
 
             result.add(
                 SuiteTvImportedShow(
@@ -978,11 +1034,14 @@ object SuiteTvIntegration {
                     tmdbId = tmdbId,
                     isMovie = true,
                     isFavorite = isFavorite,
-                    isWatchlisted = watchedAt == null,
+                    isWatchlisted = isWatchlisted,
+                    isStopped = isStopped,
                     seasonNumber = 1,
                     watchedEpisodes = if (watchedAt != null) setOf(1) else emptySet(),
                     episodeTimestampsMs = if (watchedAt != null) mapOf(1 to watchedAt) else emptyMap(),
                     lastWatchedAtMs = watchedAt ?: System.currentTimeMillis(),
+                    userRating = movieRating,
+                    rewatchCount = rewatchCount,
                 )
             )
         }
@@ -1131,11 +1190,21 @@ object SuiteTvIntegration {
         return System.currentTimeMillis()
     }
 
+    private fun normalizeImportedRating(raw: Double?): Int? {
+        if (raw == null || raw <= 0.0) return null
+        val hasFractionalHalf = raw <= 5.0 && (raw % 1.0) != 0.0
+        val scaled = if (hasFractionalHalf) kotlin.math.round(raw * 2.0).toInt() else kotlin.math.round(raw).toInt()
+        return scaled.coerceIn(1, 10)
+    }
+
     private fun JsonObject.strField(key: String): String? =
         (this[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() && it != "null" }
 
     private fun JsonObject.intField(key: String): Int? =
         (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.doubleField(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull
 
     private fun JsonObject.longField(key: String): Long? =
         (this[key] as? JsonPrimitive)?.longOrNull

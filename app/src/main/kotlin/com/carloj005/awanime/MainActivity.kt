@@ -101,6 +101,8 @@ import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.DownloadStatus
 import com.carloj005.awanime.data.model.LatestFilter
 import com.carloj005.awanime.data.model.ThemeMode
+import com.carloj005.awanime.data.model.TrackerSortOrder
+import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.formatBytes
 import com.carloj005.awanime.data.network.SearchUtils
 import com.carloj005.awanime.data.notifications.SequelTracker
@@ -374,7 +376,10 @@ private fun AwAnimeRoot(
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var librarySection by rememberSaveable { mutableIntStateOf(0) }
+    var libraryStatusFilterName by rememberSaveable { mutableStateOf(TrackerStatus.WATCHING.name) }
+    var libraryFavoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var libraryGroupSeasons by rememberSaveable { mutableStateOf(false) }
+    var librarySortOrderName by rememberSaveable { mutableStateOf(TrackerSortOrder.RECENT.name) }
     var librarySearchQuery by rememberSaveable { mutableStateOf("") }
     val homeGridState = rememberLazyGridState()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -461,7 +466,12 @@ private fun AwAnimeRoot(
     val cacheSizeBytes by vm.cacheSizeBytes.collectAsStateWithLifecycle()
 
     val favoriteKeys = remember(favorites) { favorites.map { it.uniqueKey }.toSet() }
-    val watchingKeys = remember(history) { history.map { it.uniqueKey }.toSet() }
+    val watchingKeys = remember(history) {
+        history
+            .filter { it.effectiveTrackerStatus != TrackerStatus.DROPPED }
+            .map { it.uniqueKey }
+            .toSet()
+    }
     val allKnownAnimeIds = remember(favorites, history) {
         buildSet {
             favorites.forEach { if (it.id.isNotBlank()) add(it.id) }
@@ -623,6 +633,18 @@ private fun AwAnimeRoot(
             onSwitchLanguage = { vm.switchDetailLanguage(it) },
             onPlayEpisode = { anime, eps, idx -> vm.startPlayback(anime, eps, idx) },
             onDownloadEpisode = { anime, ep -> vm.enqueueDownload(anime, ep) },
+            onSetTrackerStatus = { anime, status, eps -> vm.setAnimeTrackerStatus(anime, status, eps) },
+            onSaveTrackerMetadata = { anime, rating, rewatch, note ->
+                vm.saveAnimeTrackerMetadata(anime, rating, rewatch, note)
+            },
+            onToggleEpisodeWatched = { anime, ep, watched, eps ->
+                vm.toggleEpisodeWatched(anime, ep, watched, eps)
+            },
+            onMarkEpisodesWatchedUpTo = { anime, eps, idx ->
+                vm.markEpisodesWatchedUpTo(anime, eps, idx)
+            },
+            onMarkAllSeasonWatched = { anime, eps -> vm.markAllSeasonWatched(anime, eps) },
+            onClearWatchedEpisodes = { anime -> vm.clearAnimeWatchedEpisodes(anime) },
         )
         return
     }
@@ -715,23 +737,40 @@ private fun AwAnimeRoot(
                     onAnimeClick = { vm.openAnimeDetail(it) },
                 )
 
-                BottomTab.LIBRARY -> HistoryScreen(
-                    history = history,
-                    favorites = favorites,
-                    favoriteKeys = favoriteKeys,
-                    watchingKeys = watchingKeys,
-                    notifPrefs = notifPrefs,
-                    selectedSection = librarySection,
-                    onSelectSection = { librarySection = it },
-                    searchQuery = librarySearchQuery,
-                    onSearchQueryChange = { librarySearchQuery = it },
-                    onResume = { vm.resumeFromHistory(it) },
-                    onOpenDetail = { vm.openAnimeDetail(it) },
-                    onToggleNotification = { vm.toggleAnimeNotification(it) },
-                    onOpenSuiteTv = { vm.openAnimeInSuiteTv(context, it) },
-                    onRemoveHistory = { vm.removeHistory(it) },
-                    onRemoveFavorite = { vm.removeFavorite(it) },
-                )
+                BottomTab.LIBRARY -> {
+                    val selectedStatus = libraryStatusFilterName
+                        .takeIf { it.isNotBlank() }
+                        ?.let { name -> runCatching { TrackerStatus.valueOf(name) }.getOrNull() }
+                    val sortOrder = runCatching { TrackerSortOrder.valueOf(librarySortOrderName) }
+                        .getOrDefault(TrackerSortOrder.RECENT)
+                    HistoryScreen(
+                        history = history,
+                        favorites = favorites,
+                        favoriteKeys = favoriteKeys,
+                        watchingKeys = watchingKeys,
+                        notifPrefs = notifPrefs,
+                        selectedStatus = selectedStatus,
+                        onSelectStatus = { st -> libraryStatusFilterName = st?.name.orEmpty() },
+                        favoritesOnly = libraryFavoritesOnly,
+                        onToggleFavoritesOnly = { libraryFavoritesOnly = !libraryFavoritesOnly },
+                        groupByFranchise = libraryGroupSeasons,
+                        onToggleGroupByFranchise = { libraryGroupSeasons = !libraryGroupSeasons },
+                        sortOrder = sortOrder,
+                        onSortOrderChange = { order -> librarySortOrderName = order.name },
+                        searchQuery = librarySearchQuery,
+                        onSearchQueryChange = { librarySearchQuery = it },
+                        onResume = { vm.resumeFromHistory(it) },
+                        onOpenDetail = { vm.openAnimeDetail(it) },
+                        onIncrementEpisode = { vm.incrementEpisodeFromTracker(it) },
+                        onSetStatus = { anime, st -> vm.setAnimeTrackerStatus(anime, st) },
+                        onSaveMetadata = { anime, rating, rewatch, note ->
+                            vm.saveAnimeTrackerMetadata(anime, rating, rewatch, note)
+                        },
+                        onToggleFavorite = { vm.toggleFavorite(it) },
+                        onToggleNotification = { vm.toggleAnimeNotification(it) },
+                        onRemoveFromTracker = { vm.removeFromTracker(it) },
+                    )
+                }
 
                 BottomTab.DOWNLOADS -> DownloadsScreen(
                     downloads = downloads,

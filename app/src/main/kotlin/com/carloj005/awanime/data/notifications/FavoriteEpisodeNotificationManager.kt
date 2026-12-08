@@ -22,6 +22,7 @@ import com.carloj005.awanime.data.model.AnimeStatus
 import com.carloj005.awanime.data.model.DiscoveredSequel
 import com.carloj005.awanime.data.model.LatestFilter
 import com.carloj005.awanime.data.model.NewEpisodeAlert
+import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.network.AnimeUnityClient
 import com.carloj005.awanime.data.storage.FavoritesRepository
 import com.carloj005.awanime.data.storage.HistoryRepository
@@ -190,7 +191,10 @@ class FavoriteEpisodeNotificationManager(
         val notifPrefs = trackedRepo.awaitLoaded()
 
         val favoriteKeys = favorites.map { it.uniqueKey }.toSet()
-        val watchingKeys = historyEntries.map { it.uniqueKey }.toSet()
+        val watchingKeys = historyEntries
+            .filter { it.effectiveTrackerStatus != TrackerStatus.DROPPED }
+            .map { it.uniqueKey }
+            .toSet()
 
         // Pool of all known user anime (Favorites + Watch History)
         val userLibraryByKey = LinkedHashMap<String, AnimeItem>()
