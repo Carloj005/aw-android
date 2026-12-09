@@ -8,6 +8,7 @@ import com.carloj005.awanime.data.notifications.FavoriteEpisodeNotificationManag
 import com.carloj005.awanime.data.storage.DownloadRepository
 import com.carloj005.awanime.data.storage.FavoritesRepository
 import com.carloj005.awanime.data.storage.HistoryRepository
+import com.carloj005.awanime.data.storage.ProfileRepository
 import com.carloj005.awanime.data.storage.SettingsRepository
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
 import com.carloj005.awanime.data.sync.CloudSyncManager
@@ -31,6 +32,7 @@ class AppContainer(context: Context) {
     )
 
     val settingsRepository = SettingsRepository(appContext.filesDir)
+    val profileRepository = ProfileRepository(appContext.filesDir)
     val historyRepository = HistoryRepository(appContext.filesDir)
     val favoritesRepository = FavoritesRepository(appContext.filesDir)
     val trackedNotificationsRepository = TrackedNotificationsRepository(appContext.filesDir)
@@ -41,6 +43,7 @@ class AppContainer(context: Context) {
         favoritesRepo = favoritesRepository,
         trackedRepo = trackedNotificationsRepository,
         settingsRepo = settingsRepository,
+        profileRepo = profileRepository,
         syncMetaRepo = syncMetadataRepository,
         networkMonitor = networkMonitor,
     )
@@ -58,6 +61,7 @@ class AppContainer(context: Context) {
         historyRepo = historyRepository,
         trackedRepo = trackedNotificationsRepository,
         settingsRepo = settingsRepository,
+        syncMetaRepo = syncMetadataRepository,
         filesDir = appContext.filesDir,
     )
     val appUpdater = AppUpdater(

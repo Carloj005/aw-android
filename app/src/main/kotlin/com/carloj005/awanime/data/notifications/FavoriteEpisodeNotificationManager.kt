@@ -29,6 +29,7 @@ import com.carloj005.awanime.data.storage.HistoryRepository
 import com.carloj005.awanime.data.storage.JsonFileStore
 import com.carloj005.awanime.data.storage.SettingsRepository
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
+import com.carloj005.awanime.data.sync.SyncMetadataRepository
 import com.carloj005.awanime.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +114,7 @@ class FavoriteEpisodeNotificationManager(
     private val historyRepo: HistoryRepository,
     private val trackedRepo: TrackedNotificationsRepository,
     private val settingsRepo: SettingsRepository,
+    private val syncMetaRepo: SyncMetadataRepository? = null,
     filesDir: File = context.filesDir,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -266,8 +268,10 @@ class FavoriteEpisodeNotificationManager(
         for (seq in discoveredSequels) {
             if (!favoritesRepo.isFavorite(seq.newSeason.uniqueKey)) {
                 favoritesRepo.toggleFavorite(seq.newSeason)
+                syncMetaRepo?.recordFavoriteToggled(seq.newSeason.uniqueKey, isFavorite = true)
             }
             trackedRepo.setAnimeNotificationEnabled(seq.newSeason.uniqueKey, enabled = true)
+            syncMetaRepo?.recordNotifToggled(seq.newSeason.uniqueKey, enabled = true)
             trackedRepo.markSequelDiscovered(seq.newSeason.uniqueKey)
             recordKnownEpisodeCount(seq.newSeason, seq.newSeason.releasedEpisodes)
         }
@@ -345,7 +349,7 @@ class FavoriteEpisodeNotificationManager(
         val pendingIntent = buildAnimePendingIntent(alert.anime, offset = 2000)
         val langBadge = if (alert.anime.isDub) "ITA" else "SUB"
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Nuovo episodio: ${alert.anime.title}")
             .setContentText("Episodio ${alert.episodeLabel} disponibile ($langBadge) — Tocca per guardare")
             .setAutoCancel(true)
@@ -362,7 +366,7 @@ class FavoriteEpisodeNotificationManager(
             ?: return
         val pendingIntent = buildAnimePendingIntent(sequel.newSeason, offset = 5000)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Nuova stagione trovata & salvata!")
             .setContentText("${sequel.newSeason.title} è ora su AnimeUnity ed è stata aggiunta ai tuoi Preferiti.")
             .setAutoCancel(true)

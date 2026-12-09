@@ -4,6 +4,17 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.7.0 — Google Sign-In, Benvenuto Iniziale, Hub Profilo Personalizzabile & Bugfix Suite TV
+- **Fix Google Sign-In Release & Schermata di Benvenuto (`OnboardingScreen`)**:
+  - Iniezione build-time di `BuildConfig.GOOGLE_WEB_CLIENT_ID` da `app/google-services.json` + regola `res/raw/keep.xml` (`tools:keep`) per impedire a `isShrinkResources = true` di rimuovere `@string/default_web_client_id`, più pulsante **"Continua con Google"** dentro `EmailAuthDialog` e unwrap sicuro `Activity` per `CredentialManager`.
+  - Schermata di benvenuto iniziale per nuovi utenti e aggiornamenti (Google 1-tap, Email/Password o Profilo Locale con nickname e avatar preset/galleria, preservando sempre cronologia e libreria esistenti).
+- **Nuova Tab `Profilo` Unificata (`HistoryScreen` + `ProfileComponents` + `ProfileCardShareHelper`)**:
+  - Sostituisce la 4ª tab con **Profilo** (più avatar cliccabile nell'header della `HomeScreen`) in un unico `LazyColumn` con banner + avatar custom (`512x512` JPEG locale o URL) + bio + personaggio preferito, vetrina **Top 3 Anime del Cuore** (manuale o auto-suggerita), **DNA Anime** (Top 5 generi + istogramma voti `1–10 ★`), **10 Badge/Medaglie**, card **Condividi Profilo (PNG `1080×1350`)** via `FileProvider`, upgrade 1-tap Locale→Cloud, e `stickyHeader` con ricerca/filtri della Libreria.
+  - Sincronizzazione LWW di `UserProfile` (`CloudUserProfile`) su Firestore e backup JSON locale aggiornato a `schemaVersion = 4`.
+- **Audit Bugfix & Import/Export Suite TV `v1.44.0`**:
+  - Supporto completo archivi Suite TV `.zip` con `profile.json`, serie mai iniziate (`watched=[]`), distinzione `snoozedAt` (`ON_HOLD`) vs `isStopped` (`DROPPED`), `titleRatings`, rimozione cap restrittivo (`MAX_SUITETV_IMPORT_GROUPS = 2500`), e fallback su slug ARM `anime-planet` / normalizzazione macron (`ō`/`ū`/`ā`).
+  - Deduplicazione `SUB`+`ITA` nelle statistiche (`deduplicateTrackerItemsByAnimeId`), fix `isCaughtUp` per stagioni con Episodio `0`, aggiornamento dinamico `Referer`/`Origin` in `PlayerScreen`, icona monocromatica `ic_notification`, `getEntryByKeyLoaded` in `DownloadRepository`, sync cloud dopo il voto a fine stagione e scoperta sequel.
+
 ## Novità v1.6.0 — Account & Cloud Sync Firebase Privato (Issue #10 — Fase 2)
 - **Firebase Auth & Cloud Firestore (Piano Gratuito Spark, `eur3`)**:
   - Login facoltativo **Google Sign-In (Android Credential Manager 1-tap)** ed **Email/Password** (accesso, registrazione e recupero password) in cima a `SettingsScreen` (`AccountCloudSyncCard`) e accesso rapido dall'header della **Libreria** (`LibraryCloudSyncPill` + `LibraryCloudSyncQuickSheet`).

@@ -3,6 +3,19 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.7.0
+
+✨ Novità
+• Accesso con Google ripristinato e schermata di benvenuto iniziale: scegli subito tra Accedi con Google, Email e Password oppure un Profilo Locale con nome e avatar senza perdere i dati salvati.
+• Nuova scheda Profilo al posto di Libreria (accessibile anche toccando l'avatar in Home): banner e avatar personalizzabili anche dalla galleria, nome, bio e personaggio preferito.
+• Vetrina Top 3 Anime del Cuore, DNA Anime con generi preferiti e distribuzione dei voti, 10 medaglie sbloccabili e tessera profilo condivisibile come immagine.
+• Backup completo sul cloud anche per il profilo e collegamento rapido per passare da profilo locale ad account cloud in un tocco.
+
+🛠️ Correzioni
+• Importazione Suite TV ancora più precisa: supporta serie mai iniziate, serie in pausa, voti dai nuovi archivi, dati profilo e nomi tradotti in italiano senza limiti di blocchi ridotti.
+• Statistiche più accurate senza doppi conteggi tra versioni SUB e ITA dello stesso anime e gestione corretta degli episodi zero nelle serie concluse.
+• Risolti problemi di riproduzione video al cambio sorgente, icona notifiche di download e aggiornamento corretto dei voti e dei sequel nel cloud.
+
 ## v1.6.0
 
 ✨ Novità

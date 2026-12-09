@@ -158,6 +158,7 @@ fun PlayerScreen(
     onPlayingStateChanged: (Boolean) -> Unit = {},
     onEnterPip: () -> Unit = {},
     onOpenSuiteTv: (com.carloj005.awanime.data.model.AnimeItem) -> Unit = {},
+    onRatingSaved: () -> Unit = {},
     onClose: () -> Unit,
     playerVm: PlayerViewModel = viewModel(factory = PlayerViewModel.Factory),
 ) {
@@ -306,13 +307,23 @@ fun PlayerScreen(
         }
     }
 
+    // Keep HTTP Referer/Origin synchronized with resolved embed domain as soon as session.referer updates
+    LaunchedEffect(session.referer) {
+        val ref = session.referer.ifBlank { "https://vixcloud.cc/" }
+        val origin = ref.trimEnd('/')
+        httpDataSourceFactory.setDefaultRequestProperties(
+            mapOf("Referer" to ref, "Origin" to origin)
+        )
+    }
+
     // Bind newly resolved stream candidate onto ExoPlayer
     LaunchedEffect(session.preparedGeneration) {
         val cand = session.activeCandidate ?: return@LaunchedEffect
         if (!session.isLocalOfflineStream) {
-            val origin = session.referer.trimEnd('/')
+            val ref = session.referer.ifBlank { "https://vixcloud.cc/" }
+            val origin = ref.trimEnd('/')
             httpDataSourceFactory.setDefaultRequestProperties(
-                mapOf("Referer" to session.referer, "Origin" to origin)
+                mapOf("Referer" to ref, "Origin" to origin)
             )
         }
         exoPlayer.setMediaItem(buildMediaItem(cand))
@@ -674,6 +685,7 @@ fun PlayerScreen(
                 persistNow(forceCompleted = true)
                 playerVm.saveUserRating(request.anime, score)
                 savedSeasonRating = score
+                onRatingSaved()
             },
             onDismiss = { ratingPromptDismissed = true },
         )

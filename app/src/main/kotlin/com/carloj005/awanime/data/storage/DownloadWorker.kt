@@ -33,7 +33,7 @@ class DownloadWorker(
         val repo = app.container.downloadRepository
 
         ensureNotificationChannel()
-        repo.getEntryByKey(key)?.let { tryPromoteForeground(it) }
+        repo.getEntryByKeyLoaded(key)?.let { tryPromoteForeground(it) }
 
         val succeeded = repo.executeScheduledDownload(key) { progressEntry ->
             tryPromoteForeground(progressEntry)
@@ -48,7 +48,7 @@ class DownloadWorker(
     private fun buildForegroundInfo(entry: DownloadEntry): ForegroundInfo {
         val percent = (entry.progressFraction * 100f).toInt().coerceIn(0, 100)
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(entry.animeTitle)
             .setContentText("Download Ep. ${entry.episodeNum} ($percent%)")
             .setOnlyAlertOnce(true)

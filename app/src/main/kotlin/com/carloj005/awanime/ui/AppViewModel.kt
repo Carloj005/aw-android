@@ -18,6 +18,7 @@ import com.carloj005.awanime.data.integrations.AnimeUnityDeepLinkParser
 import com.carloj005.awanime.data.integrations.ArmSeasonMapping
 import com.carloj005.awanime.data.integrations.BugReportHelper
 import com.carloj005.awanime.data.integrations.BugReportSubmitResult
+import com.carloj005.awanime.data.integrations.ProfileCardShareHelper
 import com.carloj005.awanime.data.integrations.ReportKind
 import com.carloj005.awanime.data.integrations.ResolvedSuiteTvTarget
 import com.carloj005.awanime.data.integrations.SuiteTvImportedShow
@@ -26,20 +27,25 @@ import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.AnimeStatus
 import com.carloj005.awanime.data.model.AppBackupData
 import com.carloj005.awanime.data.model.AppSettings
+import com.carloj005.awanime.data.model.AvatarPreset
 import com.carloj005.awanime.data.model.CalendarDayGroup
 import com.carloj005.awanime.data.model.DiscoveredSequel
 import com.carloj005.awanime.data.model.DownloadEntry
 import com.carloj005.awanime.data.model.DownloadStatus
 import com.carloj005.awanime.data.model.EpisodeItem
 import com.carloj005.awanime.data.model.EpisodeProgress
+import com.carloj005.awanime.data.model.FavoriteCharacterInfo
 import com.carloj005.awanime.data.model.GenreItem
 import com.carloj005.awanime.data.model.LatestFilter
+import com.carloj005.awanime.data.model.ProfileExtendedStats
 import com.carloj005.awanime.data.model.SearchFilter
 import com.carloj005.awanime.data.model.SearchSortOrder
 import com.carloj005.awanime.data.model.SearchTypeFilter
 import com.carloj005.awanime.data.model.TrackedNotificationPrefs
+import com.carloj005.awanime.data.model.TrackerStats
 import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.UpdateInfo
+import com.carloj005.awanime.data.model.UserProfile
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.resolveResumeTarget
 import com.carloj005.awanime.data.network.AnimeUnityClient
@@ -52,6 +58,7 @@ import com.carloj005.awanime.data.notifications.SequelTracker
 import com.carloj005.awanime.data.storage.DownloadRepository
 import com.carloj005.awanime.data.storage.FavoritesRepository
 import com.carloj005.awanime.data.storage.HistoryRepository
+import com.carloj005.awanime.data.storage.ProfileRepository
 import com.carloj005.awanime.data.storage.SettingsRepository
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
 import com.carloj005.awanime.data.sync.CloudAccountUiState
@@ -170,6 +177,7 @@ class AppViewModel(
     private val trackedRepo: TrackedNotificationsRepository,
     private val downloadRepo: DownloadRepository,
     private val settingsRepo: SettingsRepository,
+    private val profileRepo: ProfileRepository,
     private val syncMetaRepo: SyncMetadataRepository,
     private val cloudSyncManager: CloudSyncManager,
     private val networkMonitor: NetworkMonitor,
@@ -187,7 +195,8 @@ class AppViewModel(
         private const val SEARCH_DEBOUNCE_MS = 450L
         private const val MAX_BACKUP_IMPORT_BYTES = 10 * 1024 * 1024 // 10 MB anti-OOM/ANR cap
         private const val MAX_SUITETV_IMPORT_BYTES = 20 * 1024 * 1024 // 20 MB cap for Suite TV .zip archives
-        private const val MAX_SUITETV_IMPORT_GROUPS = 250
+        private const val MAX_SUITETV_IMPORT_GROUPS = 2500
+        private const val MAX_SUITETV_ANIME_LOOKUPS = 800
         private const val HOME_STALE_REFRESH_MS = 15L * 60_000L
         private const val MAX_ONGOING_CAUGHT_UP_PROBES = 5
         private const val ONGOING_PROBE_DELAY_MS = 300L
@@ -206,6 +215,7 @@ class AppViewModel(
                     trackedRepo = container.trackedNotificationsRepository,
                     downloadRepo = container.downloadRepository,
                     settingsRepo = container.settingsRepository,
+                    profileRepo = container.profileRepository,
                     syncMetaRepo = container.syncMetadataRepository,
                     cloudSyncManager = container.cloudSyncManager,
                     networkMonitor = container.networkMonitor,
@@ -223,6 +233,8 @@ class AppViewModel(
     val trackedNotificationPrefs: StateFlow<TrackedNotificationPrefs> = trackedRepo.prefs
     val downloads: StateFlow<List<DownloadEntry>> = downloadRepo.downloads
     val settings: StateFlow<AppSettings> = settingsRepo.settings
+    val userProfile: StateFlow<UserProfile> = profileRepo.profile
+    val isProfileLoaded: StateFlow<Boolean> = profileRepo.isLoaded
     val cloudAccountState: StateFlow<CloudAccountUiState> = cloudSyncManager.state
 
     val shareBaseUrl: String get() = client.baseUrl
@@ -294,6 +306,7 @@ class AppViewModel(
         loadHome(LatestFilter.ALL)
         restoreDetailIfNeeded()
         viewModelScope.launch {
+            profileRepo.awaitLoaded()
             val loadedSettings = settingsRepo.awaitLoaded()
             _searchState.update { it.copy(recentQueries = loadedSettings.recentQueries) }
             notificationManager.syncPeriodicSchedule(
@@ -416,6 +429,95 @@ class AppViewModel(
     }
 
     fun clearCloudError() = cloudSyncManager.clearError()
+
+    fun scheduleCloudSyncFromPlayer() {
+        scheduleAutoCloudSync()
+    }
+
+    fun completeLocalOnboarding(
+        displayName: String,
+        avatarPreset: AvatarPreset,
+        pendingAvatarUri: Uri? = null,
+        contentResolver: ContentResolver? = null,
+    ) {
+        viewModelScope.launch {
+            val importedAvatar = if (pendingAvatarUri != null && contentResolver != null) {
+                profileRepo.importCustomAvatarFromUri(contentResolver, pendingAvatarUri).getOrNull()
+            } else {
+                null
+            }
+            profileRepo.completeOnboarding(
+                displayName = displayName,
+                avatarPreset = avatarPreset,
+                avatarUrl = importedAvatar,
+            )
+            profileRepo.flush()
+        }
+    }
+
+    fun saveUserProfile(
+        displayName: String,
+        username: String,
+        bio: String,
+        avatarPreset: AvatarPreset,
+        avatarUrl: String?,
+        bannerUrl: String?,
+        favoriteCharacter: FavoriteCharacterInfo?,
+    ) {
+        profileRepo.updateProfile(
+            displayName = displayName,
+            username = username,
+            bio = bio,
+            avatarPreset = avatarPreset,
+            avatarUrl = avatarUrl,
+            bannerUrl = bannerUrl,
+            favoriteCharacter = favoriteCharacter,
+        )
+        if (displayName.isNotBlank() && cloudSyncManager.isSignedIn) {
+            viewModelScope.launch {
+                cloudSyncManager.updateCloudDisplayName(displayName)
+            }
+        }
+        scheduleAutoCloudSync()
+    }
+
+    fun importCustomAvatar(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        onResult: (String?) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val result = profileRepo.importCustomAvatarFromUri(contentResolver, uri)
+            result.onSuccess { path ->
+                onResult(path)
+            }.onFailure { err ->
+                _settingsFeedback.value = "Impossibile importare l'immagine: ${err.message}"
+                onResult(null)
+            }
+        }
+    }
+
+    fun setShowcaseAnimeKeys(keys: List<String>) {
+        profileRepo.setShowcaseAnimeKeys(keys)
+        scheduleAutoCloudSync()
+    }
+
+    fun shareProfileCard(
+        context: Context,
+        stats: TrackerStats,
+        extendedStats: ProfileExtendedStats,
+    ) {
+        viewModelScope.launch {
+            ProfileCardShareHelper.shareProfileCard(
+                context = context,
+                profile = userProfile.value,
+                stats = stats,
+                extendedStats = extendedStats,
+            ).onFailure { err ->
+                _settingsFeedback.value = "Impossibile condividere la card profilo: ${err.message}"
+            }
+        }
+    }
 
     private fun restoreDetailIfNeeded() {
         val savedId = savedStateHandle.get<String>(KEY_SAVED_DETAIL_ID)?.takeIf { it.isNotBlank() } ?: return
@@ -1607,7 +1709,11 @@ class AppViewModel(
             val result = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
                     val rawBytes = readBoundedBytes(contentResolver, uri, MAX_SUITETV_IMPORT_BYTES)
-                    val importedRows = SuiteTvIntegration.parseImportedSuiteTvBytes(rawBytes)
+                    val archive = SuiteTvIntegration.parseImportedSuiteTvArchive(rawBytes)
+                    val importedRows = archive.shows
+                    if (archive.profile != null) {
+                        profileRepo.mergeImportedSuiteTvProfile(archive.profile)
+                    }
                     if (importedRows.isEmpty()) {
                         return@runCatchingCancellable IntArray(5) // [shows, eps, favs, skipped, rateLimited]
                     }
@@ -1616,6 +1722,12 @@ class AppViewModel(
                         .associateBy { it.uniqueKey }
                         .values
                         .toList()
+                    val existingLocalLanguageById = LinkedHashMap<String, Boolean>(localPool.size)
+                    for (cand in localPool) {
+                        if (cand.id.isNotBlank()) {
+                            existingLocalLanguageById[cand.id] = cand.isDub
+                        }
+                    }
                     val userFranchiseProfiles = SequelTracker.buildUserFranchiseProfiles(localPool)
 
                     // Group all seasons belonging to the same Suite TV show/movie so ARM & AnimeUnity are queried once
@@ -1685,6 +1797,7 @@ class AppViewModel(
                         }.awaitAll()
                             .filterNotNull()
                             .sortedBy { it.first }
+                            .take(MAX_SUITETV_ANIME_LOOKUPS)
                     }
 
                     // Phase 2: Polite sequential AnimeUnity lookup (1 request per anime, throttled, zero getEpisodes(), circuit-breaker on 403/429)
@@ -1708,7 +1821,12 @@ class AppViewModel(
                         val prefersDub = userFranchiseProfiles[fKey]?.let { it.prefersDub && !it.prefersSub } ?: false
                         val sortedSeasons = showGroup.sortedBy { it.seasonNumber }
                         val totalWatchedFlat = sortedSeasons.sumOf { it.watchedEpisodes.size }
-                        val hideInContinueWatching = first.isStopped
+                        val hideInContinueWatching = first.isStopped || first.isSnoozed
+                        val explicitStatusForWatched = when {
+                            first.isStopped -> TrackerStatus.DROPPED
+                            first.isSnoozed -> TrackerStatus.ON_HOLD
+                            else -> null
+                        }
 
                         // Filter out season 0 specials and standalone MOVIE/OVA/SPECIAL entries for mainline continuous checks
                         val tvArmMappings = armMappings.filter {
@@ -1782,13 +1900,42 @@ class AppViewModel(
                                 delay(450L)
                             }
                             remoteCallsMade++
-                            try {
+                            val initialRemote = try {
                                 client.searchArchiveQuick(cleanShowTitle)
                             } catch (_: RateLimitedException) {
                                 rateLimited = true
                                 break
                             } catch (_: IOException) {
                                 emptyList()
+                            }
+                            val hasArmMatch = distinctMainlineArmIds.isEmpty() || initialRemote.any { cand ->
+                                (cand.anilistId > 0 && cand.anilistId in distinctMainlineArmIds) ||
+                                    (cand.malId > 0 && cand.malId in distinctMainlineArmIds)
+                            }
+                            if (!hasArmMatch || initialRemote.isEmpty()) {
+                                val macronAlt = SuiteTvIntegration.normalizeMacronRomanization(cleanShowTitle)
+                                    .takeIf { !it.equals(cleanShowTitle, ignoreCase = true) }
+                                val slugAlt = armMappings.firstNotNullOfOrNull { it.animePlanetSlug }
+                                    ?.let { SuiteTvIntegration.slugToSearchQuery(it) }
+                                    ?.takeIf { it.length >= 4 && !it.equals(cleanShowTitle, ignoreCase = true) }
+                                val fallbackQuery = macronAlt ?: slugAlt
+                                if (fallbackQuery != null) {
+                                    delay(350L)
+                                    remoteCallsMade++
+                                    val altRemote = try {
+                                        client.searchArchiveQuick(fallbackQuery)
+                                    } catch (_: RateLimitedException) {
+                                        rateLimited = true
+                                        break
+                                    } catch (_: IOException) {
+                                        emptyList()
+                                    }
+                                    (initialRemote + altRemote).distinctBy { it.uniqueKey }
+                                } else {
+                                    initialRemote
+                                }
+                            } else {
+                                initialRemote
                             }
                         }
 
@@ -1809,6 +1956,7 @@ class AppViewModel(
                                 isMovie = false,
                                 allCandidates = allCandidates,
                                 prefersDub = prefersDub,
+                                existingLocalLanguageById = existingLocalLanguageById,
                             )
                             val singleContinuousTarget = when {
                                 mainlineCandidates.size == 1 -> mainlineCandidates.first()
@@ -1819,6 +1967,7 @@ class AppViewModel(
                                     armMappings = tvArmMappings,
                                     allCandidates = allCandidates,
                                     prefersDub = prefersDub,
+                                    existingLocalLanguageById = existingLocalLanguageById,
                                 ).singleOrNull()
                                 else -> null
                             }
@@ -1841,7 +1990,7 @@ class AppViewModel(
                                         knownEpCount = knownEpCount,
                                         watchedTimestamps = flatTimestamps,
                                         hiddenFromContinueWatching = hideInContinueWatching,
-                                        trackerStatus = if (hideInContinueWatching) TrackerStatus.ON_HOLD else null,
+                                        trackerStatus = explicitStatusForWatched,
                                         userRating = first.userRating,
                                         rewatchCount = first.rewatchCount,
                                     )
@@ -1869,6 +2018,7 @@ class AppViewModel(
                                     armMappings = effectiveArm,
                                     allCandidates = allCandidates,
                                     prefersDub = prefersDub,
+                                    existingLocalLanguageById = existingLocalLanguageById,
                                 )
                                 if (matchedCours.isEmpty()) continue
 
@@ -1878,9 +2028,10 @@ class AppViewModel(
                                         mergedFavorites.add(targetAnime)
                                         syncedFavoriteKeys.add(targetAnime.uniqueKey)
                                     }
-                                    if (seasonRow.isWatchlisted || seasonRow.isStopped || seasonRow.userRating != null) {
+                                    if (seasonRow.isWatchlisted || seasonRow.isStopped || seasonRow.isSnoozed || seasonRow.userRating != null) {
                                         val importedStatus = when {
-                                            seasonRow.isStopped -> TrackerStatus.ON_HOLD
+                                            seasonRow.isStopped -> TrackerStatus.DROPPED
+                                            seasonRow.isSnoozed -> TrackerStatus.ON_HOLD
                                             seasonRow.isWatchlisted -> TrackerStatus.PLAN_TO_WATCH
                                             else -> TrackerStatus.PLAN_TO_WATCH
                                         }
@@ -1891,7 +2042,7 @@ class AppViewModel(
                                                 currentVideoId = "",
                                                 completed = false,
                                                 isAtLatestEpisode = false,
-                                                hiddenFromContinueWatching = seasonRow.isStopped,
+                                                hiddenFromContinueWatching = seasonRow.isStopped || seasonRow.isSnoozed,
                                                 updatedAt = seasonRow.lastWatchedAtMs,
                                                 trackerStatus = importedStatus,
                                                 userRating = seasonRow.userRating,
@@ -1979,7 +2130,7 @@ class AppViewModel(
                                                 hiddenFromContinueWatching = hideInContinueWatching,
                                                 updatedAt = latestTs,
                                                 episodesProgress = epMap,
-                                                trackerStatus = if (hideInContinueWatching) TrackerStatus.ON_HOLD else null,
+                                                trackerStatus = explicitStatusForWatched,
                                                 userRating = seasonRow.userRating,
                                                 rewatchCount = seasonRow.rewatchCount,
                                                 statusUpdatedAt = if (hideInContinueWatching) latestTs else 0L,
@@ -2121,6 +2272,7 @@ class AppViewModel(
         isMovie: Boolean,
         allCandidates: List<AnimeItem>,
         prefersDub: Boolean,
+        existingLocalLanguageById: Map<String, Boolean> = emptyMap(),
     ): List<AnimeItem> {
         val strongTitle = allCandidates.filter { cand ->
             if (isMovie && !cand.type.equals("Movie", ignoreCase = true)) return@filter false
@@ -2132,8 +2284,9 @@ class AppViewModel(
         if (strongTitle.isEmpty()) return emptyList()
         val byId = LinkedHashMap<String, AnimeItem>()
         for (item in strongTitle) {
+            val wantedDub = existingLocalLanguageById[item.id] ?: prefersDub
             val existing = byId[item.id]
-            if (existing == null || (item.isDub == prefersDub && existing.isDub != prefersDub)) {
+            if (existing == null || (item.isDub == wantedDub && existing.isDub != wantedDub)) {
                 byId[item.id] = item
             }
         }
@@ -2151,12 +2304,14 @@ class AppViewModel(
         armMappings: List<ArmSeasonMapping>,
         allCandidates: List<AnimeItem>,
         prefersDub: Boolean,
+        existingLocalLanguageById: Map<String, Boolean> = emptyMap(),
     ): List<AnimeItem> {
         fun preferLanguageVariant(items: List<AnimeItem>): List<AnimeItem> {
             val byId = LinkedHashMap<String, AnimeItem>()
             for (item in items) {
+                val wantedDub = existingLocalLanguageById[item.id] ?: prefersDub
                 val existing = byId[item.id]
-                if (existing == null || (item.isDub == prefersDub && existing.isDub != prefersDub)) {
+                if (existing == null || (item.isDub == wantedDub && existing.isDub != wantedDub)) {
                     byId[item.id] = item
                 }
             }
@@ -2183,7 +2338,7 @@ class AppViewModel(
         }
 
         // 2. High-confidence title & ARM multi-cour chronological mapping
-        val mainline = resolveMainlineCandidates(cleanShowTitle, isMovie, allCandidates, prefersDub)
+        val mainline = resolveMainlineCandidates(cleanShowTitle, isMovie, allCandidates, prefersDub, existingLocalLanguageById)
         if (mainline.isEmpty()) return emptyList()
         if (isMovie) return listOf(mainline.first())
 
@@ -2282,6 +2437,7 @@ class AppViewModel(
                         history = histList,
                         favorites = favList,
                         resolvedTargetsByKey = resolvedTargets,
+                        userProfile = userProfile.value,
                         appVersion = BuildConfig.VERSION_NAME,
                         appBuild = BuildConfig.VERSION_CODE,
                     )
@@ -2363,12 +2519,13 @@ class AppViewModel(
 
     fun buildBackupJson(): String {
         val data = AppBackupData(
-            schemaVersion = 3,
+            schemaVersion = 4,
             exportedAt = System.currentTimeMillis(),
             settings = settings.value,
             history = history.value,
             favorites = favorites.value,
             trackedNotifications = trackedNotificationPrefs.value,
+            profile = userProfile.value,
         )
         return backupJson.encodeToString(data)
     }
@@ -2380,6 +2537,9 @@ class AppViewModel(
             favoritesRepo.mergeImport(parsed.favorites)
             trackedRepo.mergeImport(parsed.trackedNotifications)
             settingsRepo.replace(parsed.settings)
+            if (parsed.profile.updatedAtMs > 0L || parsed.profile.hasCompletedOnboarding) {
+                profileRepo.replace(parsed.profile.copy(hasCompletedOnboarding = true))
+            }
             syncMetaRepo.recordFavoritesImported(parsed.favorites.map { it.uniqueKey })
             syncMetaRepo.recordPortablePrefsUpdated()
             scheduleAutoCloudSync()

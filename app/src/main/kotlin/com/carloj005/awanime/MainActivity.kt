@@ -42,9 +42,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Casino
-import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -117,6 +117,7 @@ import com.carloj005.awanime.ui.screens.DetailScreen
 import com.carloj005.awanime.ui.screens.DownloadsScreen
 import com.carloj005.awanime.ui.screens.HistoryScreen
 import com.carloj005.awanime.ui.screens.HomeScreen
+import com.carloj005.awanime.ui.screens.OnboardingScreen
 import com.carloj005.awanime.ui.screens.PipCommand
 import com.carloj005.awanime.ui.screens.PlayerScreen
 import com.carloj005.awanime.ui.screens.SearchScreen
@@ -136,7 +137,7 @@ private enum class BottomTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
     CALENDAR("Uscite", Icons.Rounded.CalendarMonth),
     SEARCH("Cerca", Icons.Rounded.Search),
-    LIBRARY("Libreria", Icons.Rounded.CollectionsBookmark),
+    LIBRARY("Profilo", Icons.Rounded.AccountCircle),
     DOWNLOADS("Download", Icons.Rounded.Download),
 }
 
@@ -444,6 +445,8 @@ private fun AwAnimeRoot(
     val notifPrefs by vm.trackedNotificationPrefs.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val userProfile by vm.userProfile.collectAsStateWithLifecycle()
+    val isProfileLoaded by vm.isProfileLoaded.collectAsStateWithLifecycle()
     val cloudAccountState by vm.cloudAccountState.collectAsStateWithLifecycle()
     val activePlayer by vm.activePlayer.collectAsStateWithLifecycle()
     val currentActivePlayer by rememberUpdatedState(activePlayer)
@@ -559,7 +562,32 @@ private fun AwAnimeRoot(
             onPlayingStateChanged = onPlayingStateChanged,
             onEnterPip = onEnterPip,
             onOpenSuiteTv = { vm.openAnimeInSuiteTv(context, it) },
+            onRatingSaved = { vm.scheduleCloudSyncFromPlayer() },
             onClose = { vm.closePlayer() },
+        )
+        return
+    }
+
+    if (isProfileLoaded && !userProfile.hasCompletedOnboarding && cloudAccountState.user == null && !showSettings) {
+        val existingAnimeCount = remember(history, favorites) {
+            (history.map { it.uniqueKey } + favorites.map { it.uniqueKey }).distinct().size
+        }
+        OnboardingScreen(
+            cloudState = cloudAccountState,
+            existingAnimeCount = existingAnimeCount,
+            onSignInGoogle = { vm.signInWithGoogle(context) },
+            onSignInEmail = { email, pwd -> vm.signInWithEmail(email, pwd) },
+            onSignUpEmail = { email, pwd, name -> vm.signUpWithEmail(email, pwd, name) },
+            onResetPassword = { email -> vm.sendPasswordReset(email) },
+            onContinueLocal = { name, preset, uri ->
+                vm.completeLocalOnboarding(
+                    displayName = name,
+                    avatarPreset = preset,
+                    pendingAvatarUri = uri,
+                    contentResolver = context.contentResolver,
+                )
+            },
+            onClearError = { vm.clearCloudError() },
         )
         return
     }
@@ -697,6 +725,9 @@ private fun AwAnimeRoot(
                     favorites = favorites,
                     discoveredSequels = discoveredSequels,
                     hasUpdateAvailable = updateState.availableUpdate != null,
+                    userProfile = userProfile,
+                    cloudPhotoUrl = cloudAccountState.user?.photoUrl,
+                    onOpenProfile = { selectedTab = BottomTab.LIBRARY },
                     onSelectFilter = { vm.loadHome(it) },
                     onRefresh = { vm.loadHome(homeState.selectedFilter, forceRefresh = true) },
                     onPickRandomAnime = { vm.pickRandomAnime() },
@@ -774,6 +805,16 @@ private fun AwAnimeRoot(
                         onToggleFavorite = { vm.toggleFavorite(it) },
                         onToggleNotification = { vm.toggleAnimeNotification(it) },
                         onRemoveFromTracker = { vm.removeFromTracker(it) },
+                        userProfile = userProfile,
+                        hasUpdateAvailable = updateState.availableUpdate != null,
+                        onSaveProfile = { name, handle, bio, preset, avatarUrl, bannerUrl, favChar ->
+                            vm.saveUserProfile(name, handle, bio, preset, avatarUrl, bannerUrl, favChar)
+                        },
+                        onPickGalleryAvatar = { uri, cb ->
+                            vm.importCustomAvatar(context.contentResolver, uri, cb)
+                        },
+                        onSaveShowcaseKeys = { vm.setShowcaseAnimeKeys(it) },
+                        onShareProfileCard = { st, ext -> vm.shareProfileCard(context, st, ext) },
                         cloudState = cloudAccountState,
                         onSignInGoogle = { vm.signInWithGoogle(context) },
                         onSignInEmail = { email, pwd -> vm.signInWithEmail(email, pwd) },

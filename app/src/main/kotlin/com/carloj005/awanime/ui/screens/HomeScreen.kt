@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.DiscoveredSequel
 import com.carloj005.awanime.data.model.LatestFilter
+import com.carloj005.awanime.data.model.UserProfile
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.ui.HomeUiState
 import com.carloj005.awanime.ui.components.AnimePosterCard
@@ -62,6 +63,7 @@ import com.carloj005.awanime.ui.components.ContinueWatchingCard
 import com.carloj005.awanime.ui.components.ErrorRetryBox
 import com.carloj005.awanime.ui.components.HeroCarouselSection
 import com.carloj005.awanime.ui.components.LoadingPlaceholderBox
+import com.carloj005.awanime.ui.components.ProfileAvatarView
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,6 +73,9 @@ fun HomeScreen(
     favorites: List<AnimeItem>,
     discoveredSequels: List<DiscoveredSequel>,
     hasUpdateAvailable: Boolean,
+    userProfile: UserProfile = UserProfile(),
+    cloudPhotoUrl: String? = null,
+    onOpenProfile: () -> Unit = {},
     onSelectFilter: (LatestFilter) -> Unit,
     onRefresh: () -> Unit,
     onPickRandomAnime: () -> Unit,
@@ -137,6 +142,19 @@ fun HomeScreen(
             Spacer(Modifier.width(6.dp))
             FilledTonalIconButton(onClick = onRefresh) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "Aggiorna")
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenProfile),
+            ) {
+                ProfileAvatarView(
+                    avatarUrl = userProfile.avatarUrl ?: cloudPhotoUrl,
+                    preset = userProfile.avatarPreset,
+                    displayName = userProfile.displayName,
+                    size = 36.dp,
+                )
             }
             Spacer(Modifier.width(6.dp))
             FilledTonalIconButton(onClick = onOpenSettings) {

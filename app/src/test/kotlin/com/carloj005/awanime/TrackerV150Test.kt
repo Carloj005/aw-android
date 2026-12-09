@@ -7,6 +7,7 @@ import com.carloj005.awanime.data.model.AppBackupData
 import com.carloj005.awanime.data.model.EpisodeItem
 import com.carloj005.awanime.data.model.EpisodeProgress
 import com.carloj005.awanime.data.model.TrackerStatus
+import com.carloj005.awanime.data.model.UserProfile
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.buildTrackerItems
 import com.carloj005.awanime.data.model.computeTrackerStats
@@ -332,7 +333,8 @@ class TrackerV150Test {
 
             val impAzur = reimported.firstOrNull { !it.isMovie && it.tvdbId == 367200 }
             assertNotNull(impAzur)
-            assertTrue(impAzur!!.isStopped)
+            assertTrue(impAzur!!.isSnoozed)
+            assertFalse(impAzur.isStopped)
 
             val impSuzume = reimported.firstOrNull { it.isMovie && it.tvdbId == 335579 }
             assertNotNull(impSuzume)
@@ -378,13 +380,16 @@ class TrackerV150Test {
             assertEquals(10, merged.userRating)
             assertEquals("Capolavoro assoluto", merged.personalNote)
 
-            // Backup schema v3 round-trip and backward compatibility with legacy v2 JSON
+            // Backup schema v4 round-trip and backward compatibility with legacy v3 JSON
             val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-            val v3Backup = json.encodeToString(AppBackupData(history = listOf(merged)))
-            val decodedV3 = json.decodeFromString<AppBackupData>(v3Backup)
-            assertEquals(3, decodedV3.schemaVersion)
-            assertEquals(10, decodedV3.history.first().userRating)
-            assertEquals("Capolavoro assoluto", decodedV3.history.first().personalNote)
+            val v4Backup = json.encodeToString(AppBackupData(history = listOf(merged)))
+            val decodedV4 = json.decodeFromString<AppBackupData>(v4Backup)
+            assertEquals(4, decodedV4.schemaVersion)
+            assertEquals(10, decodedV4.history.first().userRating)
+            assertEquals("Capolavoro assoluto", decodedV4.history.first().personalNote)
+            val legacyV3Decoded = json.decodeFromString<AppBackupData>("""{"schemaVersion":3}""")
+            assertEquals(3, legacyV3Decoded.schemaVersion)
+            assertEquals(UserProfile(), legacyV3Decoded.profile)
 
             // Library search matches words inside personalNote via extraTextSelector
             val matchedByNote = SearchUtils.filterLibraryItems(

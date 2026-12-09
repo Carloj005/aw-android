@@ -7,13 +7,13 @@ Project instructions and engineering invariants for Antigravity / AI coding agen
 - **Stack**: Kotlin 2.3, Jetpack Compose, Material You 3 Expressive, Media3 ExoPlayer (HLS/MP4), OkHttp 4, Coil 2, WorkManager 2.10, `kotlinx.serialization`, `kotlinx.coroutines`.
 - **SDK & Build**: `minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`, `buildToolsVersion = "36.1.0"`, **JDK 21** (`jvmToolchain(21)`), AGP `9.0.1` (R8 Full Mode enabled for release).
 - **Website (GitHub Pages)**: Served from `main:/docs` at `https://carloj005.github.io/aw-android/` (`docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/favicon.svg`, `docs/.nojekyll`).
-- **Latest baseline**: `v1.6.0` (`versionCode = 18`).
+- **Latest baseline**: `v1.7.0` (`versionCode = 19`).
 
 ## 2. Architecture Map
 All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
 - `AwAnimeApp.kt` + `AppContainer.kt`: Application entry point (`ImageLoaderFactory`) and manual DI container (`by lazy`, zero static singletons in UI/ViewModels).
-- `MainActivity.kt`: Single-activity (`launchMode="singleTop"`), edge-to-edge M3 shell, 5-tab `NavigationBar` (`Home`, `Uscite`, `Cerca`, `Libreria`, `Download`), PiP controller + `RemoteAction` broadcast receiver (`RECEIVER_NOT_EXPORTED`), notification & AnimeUnity deep-link router.
-- `data/model/Models.kt`: Immutable `@Serializable` models (`AnimeItem`, `AnimeStatus`, `AppSettings`, `WatchHistoryEntry`, `CalendarDayGroup`, `DownloadEntry`, `SkipSegment`, etc.) + `resolveResumeTarget` + `WatchHistoryEntry.isCaughtUp` / `shouldShowInContinueWatching`.
+- `MainActivity.kt`: Single-activity (`launchMode="singleTop"`), edge-to-edge M3 shell, 5-tab `NavigationBar` (`Home`, `Uscite`, `Cerca`, `Profilo`, `Download`), `OnboardingScreen` on first launch, PiP controller + `RemoteAction` broadcast receiver (`RECEIVER_NOT_EXPORTED`), notification & AnimeUnity deep-link router.
+- `data/model/Models.kt` & `ProfileModels.kt`: Immutable `@Serializable` models (`AnimeItem`, `AnimeStatus`, `AppSettings`, `WatchHistoryEntry`, `CalendarDayGroup`, `DownloadEntry`, `SkipSegment`, `UserProfile`, `AvatarPreset`, `ProfileExtendedStats`, etc.) + `resolveResumeTarget`, `deduplicateTrackerItemsByAnimeId`, `computeProfileExtendedStats`, `WatchHistoryEntry.isCaughtUp` / `shouldShowInContinueWatching`, and `AppBackupData` (`schemaVersion = 4`).
 - `data/network/`:
   - `HttpClients.kt`: Single shared OkHttp `Dispatcher` and base client derived via `.newBuilder()` (isolated session cookies vs cookieless third-party vs compact media pool vs download pool).
   - `DohDns.kt`: DNS-over-HTTPS fallback (Cloudflare / Google) + 10-min TTL cache + IPv4/IPv6 anti-SSRF + `MemoryCookieJar`.
@@ -25,16 +25,16 @@ All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
   - `SearchUtils.kt`: Chronological franchise sorting, fuzzy typo fallback, episode natural sort key.
 - `data/storage/`:
   - `JsonFileStore.kt`: Thread-safe async JSON persistence on `Dispatchers.IO`, conflated writes, atomic `.tmp` rename, `.corrupt.bak` recovery.
-  - `SettingsRepository.kt`, `FavoritesRepository.kt`, `HistoryRepository.kt` (lossless per-episode `mergeImport` + `syncKnownEpisodeAvailability`), `TrackedNotificationsRepository.kt` (per-anime bell opt-in/mute + discovered sequel tracking).
+  - `SettingsRepository.kt`, `ProfileRepository.kt` (`user_profile.json` + local `512x512` avatar compression), `FavoritesRepository.kt`, `HistoryRepository.kt` (lossless per-episode `mergeImport` + `syncKnownEpisodeAvailability`), `TrackedNotificationsRepository.kt` (per-anime bell opt-in/mute + discovered sequel tracking).
   - `DownloadRepository.kt` + `DownloadWorker.kt`: Foreground `WorkManager` downloads with HTTP `Range` resume, canonical path-traversal checks, and immediate `call.cancel()`.
-- `data/sync/`: `CloudSyncModels.kt` (`SyncMetadataRepository`, `CompactWatchedEpisodes`, `CloudChunkCodec`, deterministic `CloudSyncMerger` with tombstones & LWW) + `CloudSyncManager.kt` (Firebase Auth Google Credential Manager + Email/Password, Cloud Firestore `users/{uid}` chunked private sync, graceful local-only fallback when `google-services.json` is absent).
+- `data/sync/`: `CloudSyncModels.kt` (`SyncMetadataRepository`, `CompactWatchedEpisodes`, `CloudUserProfile`, `CloudChunkCodec`, deterministic `CloudSyncMerger` with tombstones & LWW) + `CloudSyncManager.kt` (Firebase Auth Google Credential Manager + Email/Password via `BuildConfig.GOOGLE_WEB_CLIENT_ID` + `res/raw/keep.xml`, Cloud Firestore `users/{uid}` chunked private sync, graceful local-only fallback when `google-services.json` is absent).
 - `data/notifications/`: `FavoriteEpisodeNotificationManager.kt` + `FavoriteEpisodesCheckWorker.kt` + `SequelTracker.kt` (per-anime bell filtering, silent first-run baseline, automatic next-season & future-sequel detection/auto-save, Android 13+ `POST_NOTIFICATIONS`, deep-link tap to `DetailScreen`).
 - `data/integrations/`:
   - `AnimeUnityDeepLink.kt`: Security-validated parser for `animeunity.*` links (`/anime/<id>-<slug>`, `/anime/<id>-<slug>/<videoId>`, `/calendario`, `/archivio`, `/top-anime`) + `ACTION_APP_OPEN_BY_DEFAULT_SETTINGS` helper.
-  - `SuiteTvIntegration.kt`: Native Suite TV app launch (`com.nicolasbordeaux.suitetv`, copying cleaned title to clipboard + Toast when `/search` App Link isn't claimed, web fallback if uninstalled) + Trakt v2 watched-history JSON export.
+  - `SuiteTvIntegration.kt` + `ProfileCardShareHelper.kt`: Native Suite TV app launch (`com.nicolasbordeaux.suitetv`, web fallback if uninstalled), native bidirectional Suite TV `.zip`/`.ndjson`/Trakt sync (`profile.json`, unstarted/snoozed/`titleRatings`, ARM slug & macron fallback), and `1080x1350` PNG profile card share via `FileProvider`.
   - `BugReportHelper.kt`: Pre-filled GitHub Issue URL builder and clipboard diagnostic report generator (zero PII).
 - `data/update/AppUpdater.kt`: Fail-closed GitHub Releases updater enforcing HTTPS, exact 4 GitHub hosts, mandatory `.apk.sha256` match, and mandatory APK signing certificate match against installed app.
-- `ui/`: `AppViewModel.kt`, `PlayerViewModel.kt`, `screens/` (`HomeScreen`, `CalendarScreen`, `SearchScreen`, `DetailScreen`, `HistoryScreen`, `DownloadsScreen`, `SettingsScreen`, `PlayerScreen`, `PlayerOverlays`), `components/AnimeCards.kt`, `theme/`.
+- `ui/`: `AppViewModel.kt`, `PlayerViewModel.kt`, `screens/` (`OnboardingScreen`, `HomeScreen`, `CalendarScreen`, `SearchScreen`, `DetailScreen`, `HistoryScreen` (Profilo & Libreria), `DownloadsScreen`, `SettingsScreen`, `PlayerScreen`, `PlayerOverlays`), `components/` (`AnimeCards.kt`, `CloudAccountComponents.kt`, `ProfileComponents.kt`), `theme/`.
 - `util/CoroutineUtils.kt`: `runCatchingCancellable` (always rethrows `CancellationException`).
 
 ## 3. Critical Anti-Regression Rules (Do Not Break)
@@ -56,7 +56,7 @@ All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
    - Home "Continua a guardare" filters by `entry.shouldShowInContinueWatching` (`!entry.isCaughtUp`); keep full history in Libreria -> Cronologia.
 6. **Secrets & Firebase Config**:
    - Never commit `*.jks`, `signing.properties`, `app/google-services.json`, `.firebaserc`, tokens, or print raw signing passwords/API keys.
-   - `app/build.gradle.kts` applies `com.google.gms.google-services` conditionally only when `app/google-services.json` exists (decoded in CI from `GOOGLE_SERVICES_JSON_BASE64`); keep `com.carloj005.awanime.data.sync.**$$serializer` and `com.google.firebase.components.ComponentRegistrar` `<init>()` preserved in `app/proguard-rules.pro`.
+   - `app/build.gradle.kts` applies `com.google.gms.google-services` conditionally only when `app/google-services.json` exists (decoded in CI from `GOOGLE_SERVICES_JSON_BASE64`); keep `app/src/main/res/raw/keep.xml`, `BuildConfig.GOOGLE_WEB_CLIENT_ID`, `com.carloj005.awanime.data.sync.**$$serializer`, and `com.google.firebase.components.ComponentRegistrar` `<init>()` preserved in `app/proguard-rules.pro`.
 
 ## 4. Build, Test & Release Workflow
 ### Local verification (Linux / macOS / Windows)

@@ -2,10 +2,13 @@ package com.carloj005.awanime.data.sync
 
 import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.AppSettings
+import com.carloj005.awanime.data.model.AvatarPreset
 import com.carloj005.awanime.data.model.EpisodeProgress
+import com.carloj005.awanime.data.model.FavoriteCharacterInfo
 import com.carloj005.awanime.data.model.ThemeMode
 import com.carloj005.awanime.data.model.TrackedNotificationPrefs
 import com.carloj005.awanime.data.model.TrackerStatus
+import com.carloj005.awanime.data.model.UserProfile
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.storage.JsonFileStore
 import kotlinx.coroutines.CoroutineDispatcher
@@ -345,6 +348,51 @@ data class PortableCloudSettings(
 }
 
 @Serializable
+data class CloudUserProfile(
+    val displayName: String = "",
+    val username: String = "",
+    val bio: String = "",
+    val avatarPreset: AvatarPreset = AvatarPreset.SHADOW_HUNTER,
+    val avatarUrl: String? = null,
+    val bannerUrl: String? = null,
+    val showcaseAnimeKeys: List<String> = emptyList(),
+    val favoriteCharacter: FavoriteCharacterInfo? = null,
+    val updatedAtMs: Long = 0L,
+) {
+    fun toUserProfile(localAvatarFallback: String?, hasCompletedOnboarding: Boolean): UserProfile =
+        UserProfile(
+            hasCompletedOnboarding = hasCompletedOnboarding,
+            displayName = displayName,
+            username = username,
+            bio = bio,
+            avatarPreset = avatarPreset,
+            avatarUrl = avatarUrl?.takeIf { it.isNotBlank() } ?: localAvatarFallback,
+            bannerUrl = bannerUrl,
+            showcaseAnimeKeys = showcaseAnimeKeys,
+            favoriteCharacter = favoriteCharacter,
+            updatedAtMs = updatedAtMs,
+        )
+
+    companion object {
+        fun fromUserProfile(profile: UserProfile): CloudUserProfile {
+            // Only sync HTTPS avatar URLs across devices (local file paths don't exist on other phones)
+            val portableAvatar = profile.avatarUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            return CloudUserProfile(
+                displayName = profile.displayName,
+                username = profile.username,
+                bio = profile.bio,
+                avatarPreset = profile.avatarPreset,
+                avatarUrl = portableAvatar,
+                bannerUrl = profile.bannerUrl?.takeIf { it.startsWith("https://", ignoreCase = true) },
+                showcaseAnimeKeys = profile.showcaseAnimeKeys.take(3),
+                favoriteCharacter = profile.favoriteCharacter,
+                updatedAtMs = profile.updatedAtMs,
+            )
+        }
+    }
+}
+
+@Serializable
 data class CloudSyncPayload(
     val schemaVersion: Int = CLOUD_SYNC_SCHEMA_VERSION,
     val updatedAtMs: Long = 0L,
@@ -355,6 +403,7 @@ data class CloudSyncPayload(
     val notifPrefs: TrackedNotificationPrefs = TrackedNotificationPrefs(),
     val notifStamps: Map<String, FavoriteSyncStamp> = emptyMap(),
     val portableSettings: PortableCloudSettings? = null,
+    val userProfile: CloudUserProfile? = null,
 )
 
 @Serializable
@@ -452,6 +501,7 @@ data class MergedSyncState(
     val favorites: List<AnimeItem>,
     val notifPrefs: TrackedNotificationPrefs,
     val settings: AppSettings,
+    val profile: UserProfile,
     val metadata: LocalSyncMetadata,
     val payloadToPush: CloudSyncPayload,
     val shouldPushToCloud: Boolean,
@@ -463,6 +513,7 @@ object CloudSyncMerger {
         localFavorites: List<AnimeItem>,
         localNotifPrefs: TrackedNotificationPrefs,
         localSettings: AppSettings,
+        localProfile: UserProfile = UserProfile(),
         localMeta: LocalSyncMetadata,
         remotePayload: CloudSyncPayload?,
         nowMs: Long = System.currentTimeMillis(),
@@ -628,6 +679,50 @@ object CloudSyncMerger {
             mergedPortableUpdatedAt = maxOf(localMeta.portablePrefsUpdatedAtMs, remotePortable?.updatedAtMs ?: 0L)
         }
 
+        // 6. Merge UserProfile cleanly (Local -> Cloud upgrade preserves local customizations!)
+        val remoteProf = remotePayload?.userProfile
+        val localLocalFileAvatar = localProfile.avatarUrl?.takeIf { !it.startsWith("https://", ignoreCase = true) }
+        val mergedProfile = when {
+            remoteProf == null -> localProfile
+            remoteProf.updatedAtMs > localProfile.updatedAtMs -> {
+                remoteProf.toUserProfile(
+                    localAvatarFallback = localLocalFileAvatar,
+                    hasCompletedOnboarding = true,
+                ).let { merged ->
+                    merged.copy(
+                        displayName = merged.displayName.ifBlank { localProfile.displayName },
+                        username = merged.username.ifBlank { localProfile.username },
+                        bio = merged.bio.ifBlank { localProfile.bio },
+                        bannerUrl = merged.bannerUrl ?: localProfile.bannerUrl,
+                        showcaseAnimeKeys = merged.showcaseAnimeKeys.ifEmpty { localProfile.showcaseAnimeKeys },
+                        favoriteCharacter = merged.favoriteCharacter ?: localProfile.favoriteCharacter,
+                    )
+                }
+            }
+            localProfile.updatedAtMs > remoteProf.updatedAtMs -> {
+                localProfile.copy(
+                    hasCompletedOnboarding = true,
+                    displayName = localProfile.displayName.ifBlank { remoteProf.displayName },
+                    username = localProfile.username.ifBlank { remoteProf.username },
+                    bio = localProfile.bio.ifBlank { remoteProf.bio },
+                    avatarUrl = localProfile.avatarUrl ?: remoteProf.avatarUrl,
+                    bannerUrl = localProfile.bannerUrl ?: remoteProf.bannerUrl,
+                    showcaseAnimeKeys = localProfile.showcaseAnimeKeys.ifEmpty { remoteProf.showcaseAnimeKeys },
+                    favoriteCharacter = localProfile.favoriteCharacter ?: remoteProf.favoriteCharacter,
+                )
+            }
+            else -> localProfile.copy(
+                hasCompletedOnboarding = true,
+                displayName = localProfile.displayName.ifBlank { remoteProf.displayName },
+                username = localProfile.username.ifBlank { remoteProf.username },
+                bio = localProfile.bio.ifBlank { remoteProf.bio },
+                avatarUrl = localProfile.avatarUrl ?: remoteProf.avatarUrl,
+                bannerUrl = localProfile.bannerUrl ?: remoteProf.bannerUrl,
+                showcaseAnimeKeys = localProfile.showcaseAnimeKeys.ifEmpty { remoteProf.showcaseAnimeKeys },
+                favoriteCharacter = localProfile.favoriteCharacter ?: remoteProf.favoriteCharacter,
+            )
+        }
+
         val prunedRemoved = pruneMapByAgeAndSize(mergedRemoved, nowMs)
         val mergedMeta = localMeta.copy(
             removedTrackerKeys = prunedRemoved,
@@ -646,6 +741,7 @@ object CloudSyncMerger {
             notifPrefs = mergedNotifPrefs,
             notifStamps = mergedNotifStamps,
             portableSettings = PortableCloudSettings.fromSettings(mergedSettings, mergedPortableUpdatedAt),
+            userProfile = CloudUserProfile.fromUserProfile(mergedProfile),
         )
 
         val shouldPush = remotePayload == null ||
@@ -656,6 +752,7 @@ object CloudSyncMerger {
             favorites = mergedFavorites,
             notifPrefs = mergedNotifPrefs,
             settings = mergedSettings,
+            profile = mergedProfile,
             metadata = mergedMeta,
             payloadToPush = candidatePayload,
             shouldPushToCloud = shouldPush,

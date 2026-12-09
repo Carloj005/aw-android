@@ -5,4 +5,5 @@
     <include domain="file" path="settings.json" />
     <include domain="file" path="tracked_notifications.json" />
     <include domain="file" path="sync_meta.json" />
+    <include domain="file" path="user_profile.json" />
 </full-backup-content>

@@ -16,6 +16,7 @@ import com.carloj005.awanime.data.model.StreamCandidate
 import com.carloj005.awanime.data.network.AnimeUnityClient
 import com.carloj005.awanime.data.storage.DownloadRepository
 import com.carloj005.awanime.data.storage.HistoryRepository
+import com.carloj005.awanime.data.sync.SyncMetadataRepository
 import com.carloj005.awanime.util.runCatchingCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +56,7 @@ class PlayerViewModel(
     private val client: AnimeUnityClient,
     private val historyRepo: HistoryRepository,
     private val downloadRepo: DownloadRepository,
+    private val syncMetaRepo: SyncMetadataRepository? = null,
     val mediaHttpClient: OkHttpClient,
 ) : ViewModel() {
 
@@ -69,6 +71,7 @@ class PlayerViewModel(
                     client = container.animeUnityClient,
                     historyRepo = container.historyRepository,
                     downloadRepo = container.downloadRepository,
+                    syncMetaRepo = container.syncMetadataRepository,
                     mediaHttpClient = container.httpClients.mediaClient,
                 )
             }
@@ -199,9 +202,16 @@ class PlayerViewModel(
     ) {
         val idx = _state.value.currentIndex.coerceIn(0, request.episodes.lastIndex)
         val ep = request.episodes[idx]
-        val isAtLatestEpisode = idx >= request.episodes.lastIndex
+        val epInt = ep.number.trim().split(".", "-").firstOrNull()?.toIntOrNull()
+        val knownTotal = request.anime.releasedEpisodes.takeIf { it > 0 }
+            ?: (request.anime.totalEpisodes ?: 0)
+        val isAtLatestEpisode = idx >= request.episodes.lastIndex && (
+            (!_state.value.isLocalOfflineStream &&
+                (request.anime.releasedEpisodes <= 0 || request.episodes.size >= request.anime.releasedEpisodes)) ||
+                (epInt != null && knownTotal > 0 && epInt >= knownTotal)
+            )
         val enrichedAnime = request.anime.copy(
-            releasedEpisodes = maxOf(request.anime.releasedEpisodes, request.episodes.size),
+            releasedEpisodes = maxOf(request.anime.releasedEpisodes, if (_state.value.isLocalOfflineStream) 0 else request.episodes.size),
         )
         val safePos = if (forceCompleted && durationMs > 0L) durationMs else positionMs.coerceAtLeast(0L)
         if (durationMs > 0L || safePos > MIN_PERSIST_POSITION_MS) {
@@ -228,6 +238,7 @@ class PlayerViewModel(
             rewatchCount = existing?.rewatchCount ?: 0,
             personalNote = existing?.personalNote.orEmpty(),
         )
+        syncMetaRepo?.recordTrackerActive(anime.uniqueKey)
     }
 
     fun recordAutoSkip(kind: SkipKind, label: String, originPosMs: Long) {

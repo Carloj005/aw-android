@@ -339,6 +339,15 @@ data class WatchHistoryEntry(
             val knownTotal = anime.totalEpisodes?.takeIf { it > 0 }
             val effectiveLatest = knownReleased ?: knownTotal
             if (epInt != null && effectiveLatest != null && epInt >= effectiveLatest) return true
+            if (epInt != null &&
+                knownTotal != null &&
+                knownReleased != null &&
+                knownReleased == knownTotal + 1 &&
+                epInt >= knownTotal &&
+                completedEpisodesCount >= knownTotal
+            ) {
+                return true
+            }
             if (anime.type.equals("Movie", ignoreCase = true) && epInt == 1) return true
             return false
         }
@@ -478,6 +487,16 @@ fun buildTrackerItems(
     return result
 }
 
+internal fun deduplicateTrackerItemsByAnimeId(items: List<TrackerItem>): List<List<TrackerItem>> {
+    if (items.isEmpty()) return emptyList()
+    val groups = LinkedHashMap<String, MutableList<TrackerItem>>(items.size)
+    for (item in items) {
+        val groupKey = item.anime.id.takeIf { it.isNotBlank() } ?: item.uniqueKey
+        groups.getOrPut(groupKey) { mutableListOf() }.add(item)
+    }
+    return groups.values.toList()
+}
+
 fun computeTrackerStats(items: List<TrackerItem>): TrackerStats {
     var totalMinutes = 0L
     var totalEpisodes = 0
@@ -486,48 +505,71 @@ fun computeTrackerStats(items: List<TrackerItem>): TrackerStats {
     var ratingSum = 0L
     var ratedCount = 0
 
-    for (item in items) {
-        val entry = item.entry
-        val status = item.status
+    for (group in deduplicateTrackerItemsByAnimeId(items)) {
+        val status = when {
+            group.any { it.status == TrackerStatus.WATCHING } -> TrackerStatus.WATCHING
+            group.any { it.status == TrackerStatus.COMPLETED } -> TrackerStatus.COMPLETED
+            group.any { it.status == TrackerStatus.ON_HOLD } -> TrackerStatus.ON_HOLD
+            group.any { it.status == TrackerStatus.DROPPED } -> TrackerStatus.DROPPED
+            else -> TrackerStatus.PLAN_TO_WATCH
+        }
         if (status == TrackerStatus.COMPLETED) completedCount++
         if (status == TrackerStatus.WATCHING) watchingCount++
 
-        entry.userRating?.takeIf { it in 1..10 }?.let { r ->
-            ratingSum += r
+        val latestRated = group
+            .sortedByDescending { it.entry.metaUpdatedAt }
+            .firstNotNullOfOrNull { it.entry.userRating?.takeIf { r -> r in 1..10 } }
+        if (latestRated != null) {
+            ratingSum += latestRated
             ratedCount++
         }
 
-        val multiplier = 1 + entry.rewatchCount.coerceAtLeast(0)
-        val defaultRuntimeMin = entry.anime.runtimeMinutes?.takeIf { it > 0 }?.toLong()
-            ?: if (entry.anime.type.equals("Movie", ignoreCase = true)) 95L else 24L
+        val multiplier = 1 + (group.maxOfOrNull { it.entry.rewatchCount.coerceAtLeast(0) } ?: 0)
+        val leadEntry = group.maxByOrNull { it.entry.episodesProgress.size }?.entry ?: group.first().entry
+        val defaultRuntimeMin = group.firstNotNullOfOrNull { it.anime.runtimeMinutes?.takeIf { m -> m > 0 }?.toLong() }
+            ?: if (leadEntry.anime.type.equals("Movie", ignoreCase = true)) 95L else 24L
 
-        val completedEps = entry.episodesProgress.values.filter { it.completed }
-        if (completedEps.isNotEmpty()) {
-            totalEpisodes += completedEps.size * multiplier
+        val completedByEp = LinkedHashMap<String, EpisodeProgress>()
+        var maxPartialMin = 0L
+        for (item in group) {
+            val e = item.entry
+            for ((epNum, epProg) in e.episodesProgress) {
+                if (epProg.completed) {
+                    val prev = completedByEp[epNum]
+                    if (prev == null || epProg.durationMs > prev.durationMs) {
+                        completedByEp[epNum] = epProg
+                    }
+                }
+            }
+            val groupPartial = e.episodesProgress.values
+                .filter { !it.completed && it.positionMs >= 60_000L }
+                .sumOf { it.positionMs / 60_000L }
+                .let { p ->
+                    if (p > 0L) p else if (!e.completed && e.progressMs >= 60_000L) e.progressMs / 60_000L else 0L
+                }
+            if (groupPartial > maxPartialMin) maxPartialMin = groupPartial
+        }
+
+        if (completedByEp.isNotEmpty()) {
+            totalEpisodes += completedByEp.size * multiplier
             var singlePassMinutes = 0L
-            for (ep in completedEps) {
+            for (ep in completedByEp.values) {
                 singlePassMinutes += if (ep.durationMs >= 60_000L) ep.durationMs / 60_000L else defaultRuntimeMin
             }
             totalMinutes += singlePassMinutes * multiplier
-        } else if (status == TrackerStatus.COMPLETED || (entry.completed && entry.currentEpisodeNum.isNotBlank())) {
+        } else if (status == TrackerStatus.COMPLETED || group.any { it.entry.completed && it.entry.currentEpisodeNum.isNotBlank() }) {
+            val maxKnown = group.maxOfOrNull { it.entry.knownTargetEpisodes } ?: 0
             val inferredEps = if (status == TrackerStatus.COMPLETED) {
-                entry.knownTargetEpisodes.coerceAtLeast(1)
+                maxKnown.coerceAtLeast(1)
             } else {
                 1
             }
             totalEpisodes += inferredEps * multiplier
-            val singleEpMin = if (entry.durationMs >= 60_000L) entry.durationMs / 60_000L else defaultRuntimeMin
+            val singleEpMin = if (leadEntry.durationMs >= 60_000L) leadEntry.durationMs / 60_000L else defaultRuntimeMin
             totalMinutes += inferredEps * singleEpMin * multiplier
         }
 
-        val partialMinutes = entry.episodesProgress.values
-            .filter { !it.completed && it.positionMs >= 60_000L }
-            .sumOf { it.positionMs / 60_000L }
-        if (partialMinutes > 0L) {
-            totalMinutes += partialMinutes
-        } else if (!entry.completed && entry.progressMs >= 60_000L) {
-            totalMinutes += entry.progressMs / 60_000L
-        }
+        totalMinutes += maxPartialMin
     }
 
     val avg = if (ratedCount > 0) ratingSum.toDouble() / ratedCount.toDouble() else null
@@ -647,12 +689,13 @@ data class UpdateInfo(
 
 @Serializable
 data class AppBackupData(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val exportedAt: Long = System.currentTimeMillis(),
     val settings: AppSettings = AppSettings(),
     val history: List<WatchHistoryEntry> = emptyList(),
     val favorites: List<AnimeItem> = emptyList(),
     val trackedNotifications: TrackedNotificationPrefs = TrackedNotificationPrefs(),
+    val profile: UserProfile = UserProfile(),
 )
 
 fun formatTimeMs(ms: Long): String {

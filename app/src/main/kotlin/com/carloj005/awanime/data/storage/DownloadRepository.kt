@@ -105,6 +105,10 @@ class DownloadRepository(
         return store.value.firstOrNull { it.key == key }
     }
 
+    suspend fun getEntryByKeyLoaded(key: String): DownloadEntry? {
+        return store.awaitLoaded().firstOrNull { it.key == key }
+    }
+
     fun enqueueDownload(anime: AnimeItem, episode: EpisodeItem) {
         val key = makeKey(anime.id, anime.isDub, episode.number)
         val existing = getEntryByKey(key)

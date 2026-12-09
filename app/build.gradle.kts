@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -6,9 +7,28 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
-if (file("google-services.json").exists()) {
+val googleServicesFile = file("google-services.json")
+if (googleServicesFile.exists()) {
   apply(plugin = "com.google.gms.google-services")
 }
+
+@Suppress("UNCHECKED_CAST")
+val resolvedGoogleWebClientId: String = runCatching {
+  if (!googleServicesFile.exists()) return@runCatching ""
+  val root = JsonSlurper().parse(googleServicesFile) as? Map<String, Any?> ?: return@runCatching ""
+  val clients = root["client"] as? List<Map<String, Any?>> ?: return@runCatching ""
+  for (c in clients) {
+    val oauthClients = c["oauth_client"] as? List<Map<String, Any?>> ?: continue
+    for (oc in oauthClients) {
+      val cType = (oc["client_type"] as? Number)?.toInt()
+      val id = oc["client_id"] as? String
+      if (cType == 3 && !id.isNullOrBlank()) {
+        return@runCatching id
+      }
+    }
+  }
+  ""
+}.getOrDefault("")
 
 val signingPropsFile = file("${System.getProperty("user.home")}/.aw-android-signing/signing.properties")
 val signingProps = Properties().apply {
@@ -37,10 +57,11 @@ android {
     applicationId = "com.carloj005.awanime"
     minSdk = 26
     targetSdk = 36
-    versionCode = 18
-    versionName = "1.6.0"
+    versionCode = 19
+    versionName = "1.7.0"
     buildConfigField("String", "GITHUB_REPO", "\"Carloj005/aw-android\"")
     buildConfigField("String", "BUG_REPORT_ENDPOINT", "\"https://aw-anime-reports.carloj005.workers.dev/report\"")
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$resolvedGoogleWebClientId\"")
   }
 
   signingConfigs {

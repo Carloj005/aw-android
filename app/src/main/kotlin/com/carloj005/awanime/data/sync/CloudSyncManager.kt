@@ -1,7 +1,9 @@
 package com.carloj005.awanime.data.sync
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -13,6 +15,7 @@ import com.carloj005.awanime.BuildConfig
 import com.carloj005.awanime.data.network.NetworkMonitor
 import com.carloj005.awanime.data.storage.FavoritesRepository
 import com.carloj005.awanime.data.storage.HistoryRepository
+import com.carloj005.awanime.data.storage.ProfileRepository
 import com.carloj005.awanime.data.storage.SettingsRepository
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
 import com.carloj005.awanime.util.runCatchingCancellable
@@ -67,6 +70,7 @@ class CloudSyncManager(
     private val favoritesRepo: FavoritesRepository,
     private val trackedRepo: TrackedNotificationsRepository,
     private val settingsRepo: SettingsRepository,
+    private val profileRepo: ProfileRepository,
     private val syncMetaRepo: SyncMetadataRepository,
     private val networkMonitor: NetworkMonitor,
 ) {
@@ -78,14 +82,15 @@ class CloudSyncManager(
     }.getOrDefault(false)
 
     @SuppressLint("DiscouragedApi")
-    private val webClientId: String? = runCatching {
-        val resId = appContext.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            appContext.packageName,
-        )
-        if (resId != 0) appContext.getString(resId).takeIf { it.isNotBlank() } else null
-    }.getOrNull()
+    private val webClientId: String? = BuildConfig.GOOGLE_WEB_CLIENT_ID.takeIf { it.isNotBlank() }
+        ?: runCatching {
+            val resId = appContext.resources.getIdentifier(
+                "default_web_client_id",
+                "string",
+                appContext.packageName,
+            )
+            if (resId != 0) appContext.getString(resId).takeIf { it.isNotBlank() } else null
+        }.getOrNull()
 
     private val auth: FirebaseAuth? = if (isFirebaseConfigured) {
         runCatching { FirebaseAuth.getInstance() }.getOrNull()
@@ -163,9 +168,11 @@ class CloudSyncManager(
                 .addCredentialOption(googleIdOption)
                 .build()
 
-            val credentialManager = CredentialManager.create(activityContext)
+            val activity = activityContext.unwrapActivity()
+                ?: throw IllegalStateException("Impossibile aprire il selettore account Google fuori dalla schermata attiva.")
+            val credentialManager = CredentialManager.create(activity)
             val result = credentialManager.getCredential(
-                context = activityContext,
+                context = activity,
                 request = request,
             )
             val credential = result.credential
@@ -180,6 +187,7 @@ class CloudSyncManager(
             val user = authResult.user?.toCloudUserInfo()
                 ?: throw IllegalStateException("Impossibile completare l'accesso con Google.")
             _state.update { it.copy(user = user, isAuthenticating = false, errorMessage = null) }
+            profileRepo.seedFromCloudUserIfBlank(user.displayName, user.photoUrl)
             user
         }.onSuccess {
             syncNow(manual = true)
@@ -223,6 +231,7 @@ class CloudSyncManager(
             val user = authResult.user?.toCloudUserInfo()
                 ?: throw IllegalStateException("Accesso non riuscito.")
             _state.update { it.copy(user = user, isAuthenticating = false, errorMessage = null) }
+            profileRepo.seedFromCloudUserIfBlank(user.displayName, user.photoUrl)
             user
         }.onSuccess {
             syncNow(manual = true)
@@ -272,6 +281,7 @@ class CloudSyncManager(
                 displayName = cleanName.ifBlank { fbUser.displayName },
             )
             _state.update { it.copy(user = user, isAuthenticating = false, errorMessage = null) }
+            profileRepo.seedFromCloudUserIfBlank(user.displayName, user.photoUrl)
             user
         }.onSuccess {
             syncNow(manual = true)
@@ -296,6 +306,22 @@ class CloudSyncManager(
         }.fold(
             onSuccess = { Result.success(Unit) },
             onFailure = { err -> Result.failure(IllegalStateException(mapAuthError(err), err)) },
+        )
+    }
+
+    suspend fun updateCloudDisplayName(newName: String): Result<Unit> {
+        val fbUser = auth?.currentUser ?: return Result.success(Unit)
+        val clean = newName.trim().take(60)
+        if (clean.isBlank() || clean == fbUser.displayName) return Result.success(Unit)
+        return runCatchingCancellable {
+            fbUser.updateProfile(userProfileChangeRequest { this.displayName = clean }).await()
+            _state.update { st ->
+                st.copy(user = st.user?.copy(displayName = clean))
+            }
+            Unit
+        }.fold(
+            onSuccess = { Result.success(Unit) },
+            onFailure = { err -> Result.failure(err) },
         )
     }
 
@@ -403,6 +429,7 @@ class CloudSyncManager(
                 val localFavorites = favoritesRepo.awaitLoaded()
                 val localNotifs = trackedRepo.awaitLoaded()
                 val localSettings = settingsRepo.awaitLoaded()
+                val localProfile = profileRepo.awaitLoaded()
                 val rawMeta = syncMetaRepo.awaitLoaded()
 
                 val effectiveMeta = if (rawMeta.lastSyncedUid != null && rawMeta.lastSyncedUid != uid) {
@@ -445,6 +472,7 @@ class CloudSyncManager(
                         localFavorites = localFavorites,
                         localNotifPrefs = localNotifs,
                         localSettings = localSettings,
+                        localProfile = localProfile,
                         localMeta = effectiveMeta,
                         remotePayload = remotePayload,
                         nowMs = nowMs,
@@ -456,6 +484,7 @@ class CloudSyncManager(
                 favoritesRepo.replaceAll(merged.favorites)
                 trackedRepo.replace(merged.notifPrefs)
                 settingsRepo.replace(merged.settings)
+                profileRepo.replace(merged.profile)
                 val finalMeta = merged.metadata.copy(
                     lastSyncedUid = uid,
                     lastSyncedAtMs = nowMs,
@@ -466,6 +495,7 @@ class CloudSyncManager(
                 favoritesRepo.flush()
                 trackedRepo.flush()
                 settingsRepo.flush()
+                profileRepo.flush()
                 syncMetaRepo.flush()
 
                 // 4. Push merged snapshot only if needed (or on first upload / remote diff)
@@ -538,7 +568,13 @@ class CloudSyncManager(
         batch.commit().await()
     }
 
-    private fun FirebaseUser.toCloudUserInfo(): CloudUserInfo {
+    private tailrec fun Context.unwrapActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.unwrapActivity()
+    else -> null
+}
+
+private fun FirebaseUser.toCloudUserInfo(): CloudUserInfo {
         val isGoogle = providerData.any { it.providerId == GoogleAuthProvider.PROVIDER_ID }
         return CloudUserInfo(
             uid = uid,

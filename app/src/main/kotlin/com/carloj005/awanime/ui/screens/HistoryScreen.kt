@@ -1,6 +1,8 @@
 package com.carloj005.awanime.ui.screens
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +65,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -88,21 +91,29 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.carloj005.awanime.data.integrations.SuiteTvIntegration
 import com.carloj005.awanime.data.model.AnimeItem
+import com.carloj005.awanime.data.model.AvatarPreset
+import com.carloj005.awanime.data.model.FavoriteCharacterInfo
 import com.carloj005.awanime.data.model.TrackedNotificationPrefs
 import com.carloj005.awanime.data.model.TrackerItem
 import com.carloj005.awanime.data.model.TrackerSortOrder
 import com.carloj005.awanime.data.model.TrackerStats
 import com.carloj005.awanime.data.model.TrackerStatus
+import com.carloj005.awanime.data.model.UserProfile
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.buildTrackerItems
+import com.carloj005.awanime.data.model.computeProfileExtendedStats
 import com.carloj005.awanime.data.model.computeTrackerStats
 import com.carloj005.awanime.data.model.formatTimeMs
 import com.carloj005.awanime.data.network.SearchUtils
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
 import com.carloj005.awanime.data.sync.CloudAccountUiState
 import com.carloj005.awanime.ui.components.BadgePill
-import com.carloj005.awanime.ui.components.LibraryCloudSyncPill
 import com.carloj005.awanime.ui.components.LibraryCloudSyncQuickSheet
+import com.carloj005.awanime.ui.components.ProfileDnaAndBadgesCard
+import com.carloj005.awanime.ui.components.ProfileEditBottomSheet
+import com.carloj005.awanime.ui.components.ProfileHeroHeaderCard
+import com.carloj005.awanime.ui.components.ProfileShowcaseRow
+import com.carloj005.awanime.ui.components.ShowcasePickerBottomSheet
 import com.carloj005.awanime.ui.theme.BadgeGreen
 import com.carloj005.awanime.ui.theme.BadgeItaCoral
 import com.carloj005.awanime.ui.theme.BadgeSubBlue
@@ -115,6 +126,7 @@ private data class FranchiseTrackerGroup(
     val seasons: List<TrackerItem>,
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistoryScreen(
     history: List<WatchHistoryEntry>,
@@ -140,6 +152,12 @@ fun HistoryScreen(
     onToggleFavorite: (AnimeItem) -> Unit,
     onToggleNotification: (AnimeItem) -> Unit,
     onRemoveFromTracker: (String) -> Unit,
+    userProfile: UserProfile = UserProfile(),
+    hasUpdateAvailable: Boolean = false,
+    onSaveProfile: (String, String, String, AvatarPreset, String?, String?, FavoriteCharacterInfo?) -> Unit = { _, _, _, _, _, _, _ -> },
+    onPickGalleryAvatar: (Uri, (String?) -> Unit) -> Unit = { _, cb -> cb(null) },
+    onSaveShowcaseKeys: (List<String>) -> Unit = {},
+    onShareProfileCard: (TrackerStats, com.carloj005.awanime.data.model.ProfileExtendedStats) -> Unit = { _, _ -> },
     cloudState: CloudAccountUiState = CloudAccountUiState(),
     onSignInGoogle: () -> Unit = {},
     onSignInEmail: (String, String) -> Unit = { _, _ -> },
@@ -159,12 +177,18 @@ fun HistoryScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var expandedFranchises by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCloudSyncSheet by remember { mutableStateOf(false) }
+    var showProfileEditSheet by remember { mutableStateOf(false) }
+    var showShowcasePicker by remember { mutableStateOf(false) }
+    var statsDnaExpanded by remember { mutableStateOf(false) }
 
     val allTrackerItems = remember(history, favorites) {
         buildTrackerItems(history = history, favorites = favorites)
     }
     val stats = remember(allTrackerItems) {
         computeTrackerStats(allTrackerItems)
+    }
+    val extendedStats = remember(allTrackerItems, userProfile, stats) {
+        computeProfileExtendedStats(allTrackerItems, userProfile, stats)
     }
     val searchFilteredItems = remember(allTrackerItems, trimmedQuery) {
         SearchUtils.filterLibraryItems(
@@ -208,6 +232,32 @@ fun HistoryScreen(
         )
     }
 
+    if (showProfileEditSheet) {
+        ProfileEditBottomSheet(
+            profile = userProfile,
+            cloudPhotoUrl = cloudState.user?.photoUrl,
+            libraryAnime = remember(allTrackerItems) { allTrackerItems.map { it.anime } },
+            onDismiss = { showProfileEditSheet = false },
+            onPickGalleryAvatar = onPickGalleryAvatar,
+            onSave = { name, handle, bio, preset, avatarUrl, bannerUrl, favChar ->
+                onSaveProfile(name, handle, bio, preset, avatarUrl, bannerUrl, favChar)
+                showProfileEditSheet = false
+            },
+        )
+    }
+
+    if (showShowcasePicker) {
+        ShowcasePickerBottomSheet(
+            allItems = allTrackerItems,
+            initialKeys = userProfile.showcaseAnimeKeys,
+            onDismiss = { showShowcasePicker = false },
+            onSave = { keys ->
+                onSaveShowcaseKeys(keys)
+                showShowcasePicker = false
+            },
+        )
+    }
+
     editingItem?.let { item ->
         TrackerEditBottomSheet(
             anime = item.anime,
@@ -230,258 +280,294 @@ fun HistoryScreen(
         )
     }
 
-    Column(
+    val bannerFallback = remember(extendedStats, allTrackerItems) {
+        extendedStats.showcaseItems.firstOrNull()?.anime?.displayBannerUrl
+            ?: allTrackerItems.firstOrNull()?.anime?.displayBannerUrl
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier
             .fillMaxSize()
-            .background(cs.background)
-            .padding(top = 12.dp),
+            .background(cs.background),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "La mia Libreria",
-                color = cs.onBackground,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LibraryCloudSyncPill(
+        if (!isSearching) {
+            item(key = "profile_hero") {
+                ProfileHeroHeaderCard(
+                    profile = userProfile,
                     cloudState = cloudState,
-                    onClick = { showCloudSyncSheet = true },
+                    hasUpdateAvailable = hasUpdateAvailable,
+                    bannerFallbackUrl = bannerFallback,
+                    totalAnimeCount = allTrackerItems.size,
+                    onEditProfile = { showProfileEditSheet = true },
+                    onOpenCloudSheet = { showCloudSyncSheet = true },
+                    onShareProfileCard = { onShareProfileCard(stats, extendedStats) },
+                    onOpenSettings = onOpenAccountSettings,
                 )
-                if (allTrackerItems.isNotEmpty()) {
-                    BadgePill(
-                        text = "${allTrackerItems.size} anime",
-                        backgroundColor = cs.primaryContainer,
-                        contentColor = cs.onPrimaryContainer,
+            }
+
+            if (extendedStats.showcaseItems.isNotEmpty()) {
+                item(key = "profile_showcase") {
+                    ProfileShowcaseRow(
+                        showcaseItems = extendedStats.showcaseItems,
+                        isAutoSuggested = extendedStats.isAutoSuggestedShowcase,
+                        onEditShowcase = { showShowcasePicker = true },
+                        onOpenAnime = {
+                            keyboard?.hide()
+                            onOpenDetail(it)
+                        },
                     )
                 }
             }
-        }
 
-        if (allTrackerItems.isNotEmpty() && !isSearching) {
-            TrackerStatsCard(
-                stats = stats,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
+            item(key = "profile_stats_dna") {
+                ProfileDnaAndBadgesCard(
+                    stats = stats,
+                    extendedStats = extendedStats,
+                    expanded = statsDnaExpanded,
+                    onToggleExpanded = { statsDnaExpanded = !statsDnaExpanded },
+                )
+            }
         }
 
         if (allTrackerItems.isNotEmpty() || searchQuery.isNotEmpty()) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = {
-                    Text(
-                        text = "Cerca in libreria (titolo, sigla, genere, nota)...",
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = cs.primary)
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Pulisci ricerca",
-                                tint = cs.onSurfaceVariant,
+            stickyHeader(key = "library_sticky_controls") {
+                Surface(
+                    color = cs.background,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp),
+                        ) {
+                            Text(
+                                text = "La mia Libreria",
+                                color = cs.onBackground,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            BadgePill(
+                                text = "${visibleItems.size} / ${allTrackerItems.size}",
+                                backgroundColor = cs.surfaceContainerHigh,
+                                contentColor = cs.onSurfaceVariant,
                             )
                         }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = cs.surfaceContainerHigh,
-                    unfocusedContainerColor = cs.surfaceContainer,
-                    focusedBorderColor = cs.primary,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedTextColor = cs.onSurface,
-                    unfocusedTextColor = cs.onSurface,
-                    cursorColor = cs.primary,
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = { keyboard?.hide() },
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            )
 
-            // Row 1: 5 Tracker status lists + Tutti
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
-            ) {
-                items(TrackerStatus.entries) { st ->
-                    val count = countsByStatus[st] ?: 0
-                    val selected = selectedStatus == st
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectStatus(st) },
-                        label = {
-                            Text(
-                                text = "${st.label} ($count)",
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = cs.primaryContainer,
-                            selectedLabelColor = cs.onPrimaryContainer,
-                            containerColor = cs.surfaceContainer,
-                            labelColor = cs.onSurfaceVariant,
-                        ),
-                        border = null,
-                    )
-                }
-                item {
-                    val selected = selectedStatus == null
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectStatus(null) },
-                        label = {
-                            Text(
-                                text = "Tutti (${baseFilteredItems.size})",
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = cs.primaryContainer,
-                            selectedLabelColor = cs.onPrimaryContainer,
-                            containerColor = cs.surfaceContainer,
-                            labelColor = cs.onSurfaceVariant,
-                        ),
-                        border = null,
-                    )
-                }
-            }
-
-            // Row 2: Preferiti filter, Raggruppa stagioni toggle, Sort order menu
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 4.dp),
-            ) {
-                item {
-                    FilterChip(
-                        selected = favoritesOnly,
-                        onClick = onToggleFavoritesOnly,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (favoritesOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (favoritesOnly) BadgeItaCoral else cs.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Preferiti ($favoriteMatchCount)",
-                                fontSize = 11.sp,
-                                fontWeight = if (favoritesOnly) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = cs.secondaryContainer,
-                            selectedLabelColor = cs.onSecondaryContainer,
-                            containerColor = cs.surfaceContainerLow,
-                            labelColor = cs.onSurfaceVariant,
-                        ),
-                        border = null,
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = groupByFranchise,
-                        onClick = onToggleGroupByFranchise,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Raggruppa stagioni",
-                                fontSize = 11.sp,
-                                fontWeight = if (groupByFranchise) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = cs.secondaryContainer,
-                            selectedLabelColor = cs.onSecondaryContainer,
-                            containerColor = cs.surfaceContainerLow,
-                            labelColor = cs.onSurfaceVariant,
-                        ),
-                        border = null,
-                    )
-                }
-                item {
-                    Box {
-                        FilterChip(
-                            selected = sortOrder != TrackerSortOrder.RECENT,
-                            onClick = { sortMenuExpanded = true },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            },
-                            label = {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            placeholder = {
                                 Text(
-                                    text = sortOrder.label,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = "Cerca in libreria (titolo, sigla, genere, nota)...",
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Search, contentDescription = null, tint = cs.primary)
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchQueryChange("") }) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Pulisci ricerca",
+                                            tint = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
                             shape = CircleShape,
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = cs.tertiaryContainer,
-                                selectedLabelColor = cs.onTertiaryContainer,
-                                containerColor = cs.surfaceContainerLow,
-                                labelColor = cs.onSurfaceVariant,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = cs.surfaceContainerHigh,
+                                unfocusedContainerColor = cs.surfaceContainer,
+                                focusedBorderColor = cs.primary,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedTextColor = cs.onSurface,
+                                unfocusedTextColor = cs.onSurface,
+                                cursorColor = cs.primary,
                             ),
-                            border = null,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { keyboard?.hide() },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        DropdownMenu(
-                            expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false },
+
+                        // Row 1: 5 Tracker status lists + Tutti
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 2.dp),
                         ) {
-                            TrackerSortOrder.entries.forEach { order ->
-                                DropdownMenuItem(
-                                    text = {
+                            items(TrackerStatus.entries) { st ->
+                                val count = countsByStatus[st] ?: 0
+                                val selected = selectedStatus == st
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectStatus(st) },
+                                    label = {
                                         Text(
-                                            text = order.label,
-                                            fontWeight = if (order == sortOrder) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (order == sortOrder) cs.primary else cs.onSurface,
+                                            text = "${st.label} ($count)",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         )
                                     },
-                                    onClick = {
-                                        onSortOrderChange(order)
-                                        sortMenuExpanded = false
-                                    },
+                                    shape = CircleShape,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = cs.primaryContainer,
+                                        selectedLabelColor = cs.onPrimaryContainer,
+                                        containerColor = cs.surfaceContainer,
+                                        labelColor = cs.onSurfaceVariant,
+                                    ),
+                                    border = null,
                                 )
+                            }
+                            item {
+                                val selected = selectedStatus == null
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectStatus(null) },
+                                    label = {
+                                        Text(
+                                            text = "Tutti (${baseFilteredItems.size})",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = cs.primaryContainer,
+                                        selectedLabelColor = cs.onPrimaryContainer,
+                                        containerColor = cs.surfaceContainer,
+                                        labelColor = cs.onSurfaceVariant,
+                                    ),
+                                    border = null,
+                                )
+                            }
+                        }
+
+                        // Row 2: Preferiti filter, Raggruppa stagioni toggle, Sort order menu
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            item {
+                                FilterChip(
+                                    selected = favoritesOnly,
+                                    onClick = onToggleFavoritesOnly,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (favoritesOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = null,
+                                            tint = if (favoritesOnly) BadgeItaCoral else cs.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "Preferiti ($favoriteMatchCount)",
+                                            fontSize = 11.sp,
+                                            fontWeight = if (favoritesOnly) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = cs.secondaryContainer,
+                                        selectedLabelColor = cs.onSecondaryContainer,
+                                        containerColor = cs.surfaceContainerLow,
+                                        labelColor = cs.onSurfaceVariant,
+                                    ),
+                                    border = null,
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = groupByFranchise,
+                                    onClick = onToggleGroupByFranchise,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Layers,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "Raggruppa stagioni",
+                                            fontSize = 11.sp,
+                                            fontWeight = if (groupByFranchise) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = cs.secondaryContainer,
+                                        selectedLabelColor = cs.onSecondaryContainer,
+                                        containerColor = cs.surfaceContainerLow,
+                                        labelColor = cs.onSurfaceVariant,
+                                    ),
+                                    border = null,
+                                )
+                            }
+                            item {
+                                Box {
+                                    FilterChip(
+                                        selected = sortOrder != TrackerSortOrder.RECENT,
+                                        onClick = { sortMenuExpanded = true },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = sortOrder.label,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                        shape = CircleShape,
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = cs.tertiaryContainer,
+                                            selectedLabelColor = cs.onTertiaryContainer,
+                                            containerColor = cs.surfaceContainerLow,
+                                            labelColor = cs.onSurfaceVariant,
+                                        ),
+                                        border = null,
+                                    )
+                                    DropdownMenu(
+                                        expanded = sortMenuExpanded,
+                                        onDismissRequest = { sortMenuExpanded = false },
+                                    ) {
+                                        TrackerSortOrder.entries.forEach { order ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = order.label,
+                                                        fontWeight = if (order == sortOrder) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (order == sortOrder) cs.primary else cs.onSurface,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    onSortOrderChange(order)
+                                                    sortMenuExpanded = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -491,16 +577,18 @@ fun HistoryScreen(
 
         when {
             allTrackerItems.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                item(key = "empty_library") {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(28.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp, horizontal = 24.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CollectionsBookmark,
                             contentDescription = null,
                             tint = cs.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(60.dp),
+                            modifier = Modifier.size(56.dp),
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
@@ -521,173 +609,24 @@ fun HistoryScreen(
             }
 
             visibleItems.isEmpty() -> {
-                val otherTabMatches = baseFilteredItems.size
-                TrackerEmptyFilterBox(
-                    selectedStatus = selectedStatus,
-                    query = trimmedQuery,
-                    favoritesOnly = favoritesOnly,
-                    otherTabMatches = otherTabMatches,
-                    onShowAll = { onSelectStatus(null) },
-                    onClearFavoritesOnly = onToggleFavoritesOnly,
-                    onClearSearch = { onSearchQueryChange("") },
-                )
+                item(key = "empty_filter") {
+                    val otherTabMatches = baseFilteredItems.size
+                    TrackerEmptyFilterBox(
+                        selectedStatus = selectedStatus,
+                        query = trimmedQuery,
+                        favoritesOnly = favoritesOnly,
+                        otherTabMatches = otherTabMatches,
+                        onShowAll = { onSelectStatus(null) },
+                        onClearFavoritesOnly = onToggleFavoritesOnly,
+                        onClearSearch = { onSearchQueryChange("") },
+                    )
+                }
             }
 
             groupByFranchise -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(franchiseGroups, key = { "grp_${it.franchiseKey}_${it.seasons.first().uniqueKey}" }) { group ->
-                        if (group.seasons.size == 1) {
-                            val item = group.seasons.first()
-                            TrackerAnimeCard(
-                                item = item,
-                                showStatusPill = selectedStatus == null,
-                                isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
-                                    prefs = notifPrefs,
-                                    uniqueKey = item.uniqueKey,
-                                    favoriteKeys = favoriteKeys,
-                                    watchingKeys = watchingKeys,
-                                ),
-                                onResume = {
-                                    keyboard?.hide()
-                                    onResume(item.entry)
-                                },
-                                onOpenDetail = {
-                                    keyboard?.hide()
-                                    onOpenDetail(item.anime)
-                                },
-                                onIncrementEpisode = { onIncrementEpisode(item.anime) },
-                                onToggleNotification = { onToggleNotification(item.anime) },
-                                onToggleFavorite = { onToggleFavorite(item.anime) },
-                                onEditTracker = { editingItem = item },
-                            )
-                        } else {
-                            val expanded = group.franchiseKey in expandedFranchises
-                            FranchiseTrackerCard(
-                                group = group,
-                                expanded = expanded,
-                                showStatusPill = selectedStatus == null,
-                                favoriteKeys = favoriteKeys,
-                                watchingKeys = watchingKeys,
-                                notifPrefs = notifPrefs,
-                                onToggleExpand = {
-                                    expandedFranchises = if (expanded) {
-                                        expandedFranchises - group.franchiseKey
-                                    } else {
-                                        expandedFranchises + group.franchiseKey
-                                    }
-                                },
-                                onResume = {
-                                    keyboard?.hide()
-                                    onResume(it)
-                                },
-                                onOpenDetail = {
-                                    keyboard?.hide()
-                                    onOpenDetail(it)
-                                },
-                                onIncrementEpisode = onIncrementEpisode,
-                                onToggleNotification = onToggleNotification,
-                                onToggleFavorite = onToggleFavorite,
-                                onEditTracker = { editingItem = it },
-                            )
-                        }
-                    }
-                }
-            }
-
-            selectedStatus == TrackerStatus.WATCHING -> {
-                val readyToWatch = remember(visibleItems) {
-                    visibleItems.filter { !it.entry.isWaitingForNewEpisode }
-                }
-                val waitingForNext = remember(visibleItems) {
-                    visibleItems.filter { it.entry.isWaitingForNewEpisode }
-                }
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    if (readyToWatch.isNotEmpty()) {
-                        item(key = "hdr_ready") {
-                            TrackerSectionHeader(
-                                title = "Episodi da vedere",
-                                count = readyToWatch.size,
-                                accentColor = cs.primary,
-                            )
-                        }
-                        items(readyToWatch, key = { it.uniqueKey }) { item ->
-                            TrackerAnimeCard(
-                                item = item,
-                                showStatusPill = false,
-                                isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
-                                    prefs = notifPrefs,
-                                    uniqueKey = item.uniqueKey,
-                                    favoriteKeys = favoriteKeys,
-                                    watchingKeys = watchingKeys,
-                                ),
-                                onResume = {
-                                    keyboard?.hide()
-                                    onResume(item.entry)
-                                },
-                                onOpenDetail = {
-                                    keyboard?.hide()
-                                    onOpenDetail(item.anime)
-                                },
-                                onIncrementEpisode = { onIncrementEpisode(item.anime) },
-                                onToggleNotification = { onToggleNotification(item.anime) },
-                                onToggleFavorite = { onToggleFavorite(item.anime) },
-                                onEditTracker = { editingItem = item },
-                            )
-                        }
-                    }
-
-                    if (waitingForNext.isNotEmpty()) {
-                        item(key = "hdr_waiting") {
-                            TrackerSectionHeader(
-                                title = "In pari — in attesa uscita",
-                                count = waitingForNext.size,
-                                accentColor = BadgeGreen,
-                                modifier = Modifier.padding(top = if (readyToWatch.isNotEmpty()) 6.dp else 0.dp),
-                            )
-                        }
-                        items(waitingForNext, key = { it.uniqueKey }) { item ->
-                            TrackerAnimeCard(
-                                item = item,
-                                showStatusPill = false,
-                                isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
-                                    prefs = notifPrefs,
-                                    uniqueKey = item.uniqueKey,
-                                    favoriteKeys = favoriteKeys,
-                                    watchingKeys = watchingKeys,
-                                ),
-                                onResume = {
-                                    keyboard?.hide()
-                                    onResume(item.entry)
-                                },
-                                onOpenDetail = {
-                                    keyboard?.hide()
-                                    onOpenDetail(item.anime)
-                                },
-                                onIncrementEpisode = { onIncrementEpisode(item.anime) },
-                                onToggleNotification = { onToggleNotification(item.anime) },
-                                onToggleFavorite = { onToggleFavorite(item.anime) },
-                                onEditTracker = { editingItem = item },
-                            )
-                        }
-                    }
-                }
-            }
-
-            else -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(visibleItems, key = { it.uniqueKey }) { item ->
+                items(franchiseGroups, key = { "grp_${it.franchiseKey}_${it.seasons.first().uniqueKey}" }) { group ->
+                    if (group.seasons.size == 1) {
+                        val item = group.seasons.first()
                         TrackerAnimeCard(
                             item = item,
                             showStatusPill = selectedStatus == null,
@@ -710,7 +649,136 @@ fun HistoryScreen(
                             onToggleFavorite = { onToggleFavorite(item.anime) },
                             onEditTracker = { editingItem = item },
                         )
+                    } else {
+                        val expanded = group.franchiseKey in expandedFranchises
+                        FranchiseTrackerCard(
+                            group = group,
+                            expanded = expanded,
+                            showStatusPill = selectedStatus == null,
+                            favoriteKeys = favoriteKeys,
+                            watchingKeys = watchingKeys,
+                            notifPrefs = notifPrefs,
+                            onToggleExpand = {
+                                expandedFranchises = if (expanded) {
+                                    expandedFranchises - group.franchiseKey
+                                } else {
+                                    expandedFranchises + group.franchiseKey
+                                }
+                            },
+                            onResume = {
+                                keyboard?.hide()
+                                onResume(it)
+                            },
+                            onOpenDetail = {
+                                keyboard?.hide()
+                                onOpenDetail(it)
+                            },
+                            onIncrementEpisode = onIncrementEpisode,
+                            onToggleNotification = onToggleNotification,
+                            onToggleFavorite = onToggleFavorite,
+                            onEditTracker = { editingItem = it },
+                        )
                     }
+                }
+            }
+
+            selectedStatus == TrackerStatus.WATCHING -> {
+                val readyToWatch = visibleItems.filter { !it.entry.isWaitingForNewEpisode }
+                val waitingForNext = visibleItems.filter { it.entry.isWaitingForNewEpisode }
+                if (readyToWatch.isNotEmpty()) {
+                    item(key = "hdr_ready") {
+                        TrackerSectionHeader(
+                            title = "Episodi da vedere",
+                            count = readyToWatch.size,
+                            accentColor = cs.primary,
+                        )
+                    }
+                    items(readyToWatch, key = { "ready_${it.uniqueKey}" }) { item ->
+                        TrackerAnimeCard(
+                            item = item,
+                            showStatusPill = false,
+                            isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
+                                prefs = notifPrefs,
+                                uniqueKey = item.uniqueKey,
+                                favoriteKeys = favoriteKeys,
+                                watchingKeys = watchingKeys,
+                            ),
+                            onResume = {
+                                keyboard?.hide()
+                                onResume(item.entry)
+                            },
+                            onOpenDetail = {
+                                keyboard?.hide()
+                                onOpenDetail(item.anime)
+                            },
+                            onIncrementEpisode = { onIncrementEpisode(item.anime) },
+                            onToggleNotification = { onToggleNotification(item.anime) },
+                            onToggleFavorite = { onToggleFavorite(item.anime) },
+                            onEditTracker = { editingItem = item },
+                        )
+                    }
+                }
+
+                if (waitingForNext.isNotEmpty()) {
+                    item(key = "hdr_waiting") {
+                        TrackerSectionHeader(
+                            title = "In pari — in attesa uscita",
+                            count = waitingForNext.size,
+                            accentColor = BadgeGreen,
+                            modifier = Modifier.padding(top = if (readyToWatch.isNotEmpty()) 6.dp else 0.dp),
+                        )
+                    }
+                    items(waitingForNext, key = { "wait_${it.uniqueKey}" }) { item ->
+                        TrackerAnimeCard(
+                            item = item,
+                            showStatusPill = false,
+                            isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
+                                prefs = notifPrefs,
+                                uniqueKey = item.uniqueKey,
+                                favoriteKeys = favoriteKeys,
+                                watchingKeys = watchingKeys,
+                            ),
+                            onResume = {
+                                keyboard?.hide()
+                                onResume(item.entry)
+                            },
+                            onOpenDetail = {
+                                keyboard?.hide()
+                                onOpenDetail(item.anime)
+                            },
+                            onIncrementEpisode = { onIncrementEpisode(item.anime) },
+                            onToggleNotification = { onToggleNotification(item.anime) },
+                            onToggleFavorite = { onToggleFavorite(item.anime) },
+                            onEditTracker = { editingItem = item },
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                items(visibleItems, key = { "flat_${it.uniqueKey}" }) { item ->
+                    TrackerAnimeCard(
+                        item = item,
+                        showStatusPill = selectedStatus == null,
+                        isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
+                            prefs = notifPrefs,
+                            uniqueKey = item.uniqueKey,
+                            favoriteKeys = favoriteKeys,
+                            watchingKeys = watchingKeys,
+                        ),
+                        onResume = {
+                            keyboard?.hide()
+                            onResume(item.entry)
+                        },
+                        onOpenDetail = {
+                            keyboard?.hide()
+                            onOpenDetail(item.anime)
+                        },
+                        onIncrementEpisode = { onIncrementEpisode(item.anime) },
+                        onToggleNotification = { onToggleNotification(item.anime) },
+                        onToggleFavorite = { onToggleFavorite(item.anime) },
+                        onEditTracker = { editingItem = item },
+                    )
                 }
             }
         }

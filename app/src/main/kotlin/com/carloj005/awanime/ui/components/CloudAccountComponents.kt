@@ -117,12 +117,17 @@ fun AccountCloudSyncCard(
     if (showEmailDialog && cloudState.user == null) {
         EmailAuthDialog(
             isAuthenticating = cloudState.isAuthenticating,
+            showGoogleOption = cloudState.hasGoogleSignInConfig,
             errorMessage = cloudState.errorMessage,
             onDismiss = {
                 if (!cloudState.isAuthenticating) {
                     onClearError()
                     showEmailDialog = false
                 }
+            },
+            onSignInGoogle = {
+                showEmailDialog = false
+                onSignInGoogle()
             },
             onSignIn = { email, pwd -> onSignInEmail(email, pwd) },
             onSignUp = { email, pwd, name -> onSignUpEmail(email, pwd, name) },
@@ -493,12 +498,17 @@ fun LibraryCloudSyncQuickSheet(
     if (showEmailDialog && cloudState.user == null) {
         EmailAuthDialog(
             isAuthenticating = cloudState.isAuthenticating,
+            showGoogleOption = cloudState.hasGoogleSignInConfig,
             errorMessage = cloudState.errorMessage,
             onDismiss = {
                 if (!cloudState.isAuthenticating) {
                     onClearError()
                     showEmailDialog = false
                 }
+            },
+            onSignInGoogle = {
+                showEmailDialog = false
+                onSignInGoogle()
             },
             onSignIn = { email, pwd -> onSignInEmail(email, pwd) },
             onSignUp = { email, pwd, name -> onSignUpEmail(email, pwd, name) },
@@ -636,13 +646,15 @@ fun LibraryCloudSyncQuickSheet(
 }
 
 @Composable
-private fun EmailAuthDialog(
+fun EmailAuthDialog(
     isAuthenticating: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
     onSignIn: (email: String, password: String) -> Unit,
     onSignUp: (email: String, password: String, displayName: String) -> Unit,
     onResetPassword: (email: String) -> Unit,
+    showGoogleOption: Boolean = false,
+    onSignInGoogle: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     var isSignUp by rememberSaveable { mutableStateOf(false) }
@@ -673,6 +685,31 @@ private fun EmailAuthDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (showGoogleOption && onSignInGoogle != null) {
+                    Button(
+                        onClick = onSignInGoogle,
+                        enabled = !isAuthenticating,
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Continua con Google", fontWeight = FontWeight.Bold)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = cs.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            text = "oppure con Email",
+                            color = cs.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = cs.outlineVariant.copy(alpha = 0.5f))
+                    }
+                }
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = !isSignUp,
