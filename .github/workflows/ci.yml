@@ -30,6 +30,19 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
+      - name: Decode google-services.json (if configured in secrets)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        shell: bash
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 --decode > app/google-services.json
+            test -s app/google-services.json
+            echo "google-services.json decoded successfully."
+          else
+            echo "INFO: GOOGLE_SERVICES_JSON_BASE64 not set; building in local-only mode."
+          fi
+
       - name: Grant gradlew execute permission
         run: chmod +x gradlew
 

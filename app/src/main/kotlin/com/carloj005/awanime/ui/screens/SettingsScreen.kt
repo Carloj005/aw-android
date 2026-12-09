@@ -1,5 +1,6 @@
 package com.carloj005.awanime.ui.screens
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -81,10 +82,22 @@ import com.carloj005.awanime.data.integrations.ReportKind
 import com.carloj005.awanime.data.model.AppSettings
 import com.carloj005.awanime.data.model.ThemeMode
 import com.carloj005.awanime.data.model.formatBytes
+import com.carloj005.awanime.data.sync.CloudAccountUiState
 import com.carloj005.awanime.ui.UpdateUiState
+import com.carloj005.awanime.ui.components.AccountCloudSyncCard
 
 sealed interface SettingsEvent {
     data object NavigateBack : SettingsEvent
+    data class SignInWithGoogle(val activityContext: Context) : SettingsEvent
+    data class SignInWithEmail(val email: String, val password: String) : SettingsEvent
+    data class SignUpWithEmail(val email: String, val password: String, val displayName: String) : SettingsEvent
+    data class ResetPassword(val email: String) : SettingsEvent
+    data object SyncCloudNow : SettingsEvent
+    data class ToggleCloudAutoSync(val enabled: Boolean) : SettingsEvent
+    data object SignOutCloud : SettingsEvent
+    data object DeleteCloudDataOnly : SettingsEvent
+    data object DeleteCloudAccountAndData : SettingsEvent
+    data object ClearCloudError : SettingsEvent
     data class ChangeThemeMode(val mode: ThemeMode) : SettingsEvent
     data class ToggleDynamicColors(val enabled: Boolean) : SettingsEvent
     data class ToggleAutoSkipIntro(val enabled: Boolean) : SettingsEvent
@@ -117,6 +130,7 @@ sealed interface SettingsEvent {
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    cloudState: CloudAccountUiState,
     updateState: UpdateUiState,
     cacheBytes: Long,
     activeDomain: String,
@@ -221,6 +235,25 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                item {
+                    AccountCloudSyncCard(
+                        cloudState = cloudState,
+                        autoSyncEnabled = settings.cloudAutoSyncEnabled,
+                        onSignInGoogle = { onEvent(SettingsEvent.SignInWithGoogle(context)) },
+                        onSignInEmail = { email, pwd -> onEvent(SettingsEvent.SignInWithEmail(email, pwd)) },
+                        onSignUpEmail = { email, pwd, name ->
+                            onEvent(SettingsEvent.SignUpWithEmail(email, pwd, name))
+                        },
+                        onResetPassword = { email -> onEvent(SettingsEvent.ResetPassword(email)) },
+                        onSyncNow = { onEvent(SettingsEvent.SyncCloudNow) },
+                        onToggleAutoSync = { onEvent(SettingsEvent.ToggleCloudAutoSync(it)) },
+                        onSignOut = { onEvent(SettingsEvent.SignOutCloud) },
+                        onDeleteCloudDataOnly = { onEvent(SettingsEvent.DeleteCloudDataOnly) },
+                        onDeleteAccountAndData = { onEvent(SettingsEvent.DeleteCloudAccountAndData) },
+                        onClearError = { onEvent(SettingsEvent.ClearCloudError) },
+                    )
+                }
+
                 item {
                     AppearanceSection(settings = settings, onEvent = onEvent)
                 }
@@ -842,7 +875,7 @@ private fun SecurityInfoSection() {
                 "• DNS-over-HTTPS automatico con filtro anti-SSRF IPv4/IPv6 completo\n" +
                 "• Aggiornamenti fail-closed con SHA-256 + firma certificato APK obbligatori\n" +
                 "• Client isolato senza cookie verso servizi terzi (VixCloud / AniSkip)\n" +
-                "• Zero pubblicità, zero tracker: dati salvati solo sul dispositivo",
+                "• Zero pubblicità, zero tracker esterni: dati salvati in locale, con Cloud Sync Firebase privato e facoltativo",
             color = cs.onSurfaceVariant,
             fontSize = 12.sp,
             lineHeight = 19.sp,

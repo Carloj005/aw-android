@@ -1,12 +1,12 @@
 (() => {
   const REPO = "Carloj005/aw-android";
   const FALLBACK_RELEASE = {
-    tag_name: "v1.5.0",
-    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.5.0/AW-Anime-v1.5.0.apk",
-    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.5.0/AW-Anime-v1.5.0.apk.sha256",
-    size_mb: "2.9 MB",
+    tag_name: "v1.6.0",
+    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.6.0/AW-Anime-v1.6.0.apk",
+    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.6.0/AW-Anime-v1.6.0.apk.sha256",
+    size_mb: "4.6 MB",
     date: "Ultima release",
-    notes: "Nuovo Tracker serie nativo nella Libreria (5 stati, statistiche, voti 1-10, rewatch, note, raggruppamento stagioni, spunta episodi manuale e tasto +1 ep.).",
+    notes: "Nuovo Account & Cloud Sync Firebase opzionale e gratuito (Google 1-tap o Email/Password) per sincronizzare Tracker, episodi visti, voti, note e preferiti tra più dispositivi.",
   };
 
   // 1. Theme toggle (Dark / Light Material You)

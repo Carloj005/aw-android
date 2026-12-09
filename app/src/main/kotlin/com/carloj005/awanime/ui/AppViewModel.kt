@@ -43,6 +43,7 @@ import com.carloj005.awanime.data.model.UpdateInfo
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.resolveResumeTarget
 import com.carloj005.awanime.data.network.AnimeUnityClient
+import com.carloj005.awanime.data.network.NetworkMonitor
 import com.carloj005.awanime.data.network.OfflineException
 import com.carloj005.awanime.data.network.RateLimitedException
 import com.carloj005.awanime.data.network.SearchUtils
@@ -53,6 +54,9 @@ import com.carloj005.awanime.data.storage.FavoritesRepository
 import com.carloj005.awanime.data.storage.HistoryRepository
 import com.carloj005.awanime.data.storage.SettingsRepository
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
+import com.carloj005.awanime.data.sync.CloudAccountUiState
+import com.carloj005.awanime.data.sync.CloudSyncManager
+import com.carloj005.awanime.data.sync.SyncMetadataRepository
 import com.carloj005.awanime.data.update.AppUpdater
 import com.carloj005.awanime.ui.screens.SettingsEvent
 import com.carloj005.awanime.util.runCatchingCancellable
@@ -166,6 +170,9 @@ class AppViewModel(
     private val trackedRepo: TrackedNotificationsRepository,
     private val downloadRepo: DownloadRepository,
     private val settingsRepo: SettingsRepository,
+    private val syncMetaRepo: SyncMetadataRepository,
+    private val cloudSyncManager: CloudSyncManager,
+    private val networkMonitor: NetworkMonitor,
     private val notificationManager: FavoriteEpisodeNotificationManager,
     private val updater: AppUpdater,
     private val cacheDir: File,
@@ -184,6 +191,8 @@ class AppViewModel(
         private const val HOME_STALE_REFRESH_MS = 15L * 60_000L
         private const val MAX_ONGOING_CAUGHT_UP_PROBES = 5
         private const val ONGOING_PROBE_DELAY_MS = 300L
+        private const val CLOUD_SYNC_DEBOUNCE_MS = 2_500L
+        private const val FOREGROUND_SYNC_COOLDOWN_MS = 90_000L
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
@@ -197,6 +206,9 @@ class AppViewModel(
                     trackedRepo = container.trackedNotificationsRepository,
                     downloadRepo = container.downloadRepository,
                     settingsRepo = container.settingsRepository,
+                    syncMetaRepo = container.syncMetadataRepository,
+                    cloudSyncManager = container.cloudSyncManager,
+                    networkMonitor = container.networkMonitor,
                     notificationManager = container.favoriteNotificationManager,
                     updater = container.appUpdater,
                     cacheDir = container.cacheDir,
@@ -211,6 +223,7 @@ class AppViewModel(
     val trackedNotificationPrefs: StateFlow<TrackedNotificationPrefs> = trackedRepo.prefs
     val downloads: StateFlow<List<DownloadEntry>> = downloadRepo.downloads
     val settings: StateFlow<AppSettings> = settingsRepo.settings
+    val cloudAccountState: StateFlow<CloudAccountUiState> = cloudSyncManager.state
 
     val shareBaseUrl: String get() = client.baseUrl
 
@@ -227,7 +240,9 @@ class AppViewModel(
     private var updateJob: Job? = null
     private var favoriteCheckJob: Job? = null
     private var ongoingProbeJob: Job? = null
+    private var cloudAutoSyncJob: Job? = null
     private var lastHomeSyncAtMs: Long = 0L
+    private var lastForegroundCloudSyncMs: Long = 0L
     private var hasProbedOngoingThisSession: Boolean = false
 
     private val _homeState = MutableStateFlow(HomeUiState())
@@ -288,8 +303,119 @@ class AppViewModel(
             if (loadedSettings.autoCheckUpdates) {
                 checkForUpdates(manual = false)
             }
+            cloudSyncManager.hydrateLastSyncTimestamp()
+            if (loadedSettings.cloudAutoSyncEnabled && cloudSyncManager.isSignedIn) {
+                lastForegroundCloudSyncMs = System.currentTimeMillis()
+                cloudSyncManager.syncNow(manual = false)
+            }
         }
     }
+
+    fun onAppForegrounded() {
+        val now = System.currentTimeMillis()
+        if (!settings.value.cloudAutoSyncEnabled || !cloudSyncManager.isSignedIn) return
+        if (!networkMonitor.isOnline()) return
+        if (now - lastForegroundCloudSyncMs < FOREGROUND_SYNC_COOLDOWN_MS) return
+        lastForegroundCloudSyncMs = now
+        viewModelScope.launch {
+            cloudSyncManager.syncNow(manual = false)
+        }
+    }
+
+    private fun scheduleAutoCloudSync() {
+        if (!settings.value.cloudAutoSyncEnabled || !cloudSyncManager.isSignedIn) return
+        cloudAutoSyncJob?.cancel()
+        cloudAutoSyncJob = viewModelScope.launch {
+            delay(CLOUD_SYNC_DEBOUNCE_MS)
+            if (settings.value.cloudAutoSyncEnabled && cloudSyncManager.isSignedIn && networkMonitor.isOnline()) {
+                cloudSyncManager.syncNow(manual = false)
+            }
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        viewModelScope.launch {
+            cloudSyncManager.signInWithGoogle(activityContext)
+                .onSuccess { user ->
+                    val name = user.displayName ?: user.email ?: "Account Google"
+                    _settingsFeedback.value = "Accesso effettuato come $name. Sincronizzazione completata!"
+                }
+        }
+    }
+
+    fun signInWithEmail(email: String, password: String) {
+        viewModelScope.launch {
+            cloudSyncManager.signInWithEmail(email, password)
+                .onSuccess { user ->
+                    _settingsFeedback.value = "Accesso effettuato come ${user.email ?: "utente"}. Dati sincronizzati!"
+                }
+        }
+    }
+
+    fun signUpWithEmail(email: String, password: String, displayName: String) {
+        viewModelScope.launch {
+            cloudSyncManager.signUpWithEmail(email, password, displayName)
+                .onSuccess {
+                    _settingsFeedback.value = "Account creato e libreria sincronizzata sul cloud!"
+                }
+        }
+    }
+
+    fun sendPasswordReset(email: String) {
+        viewModelScope.launch {
+            cloudSyncManager.sendPasswordReset(email)
+                .onSuccess {
+                    _settingsFeedback.value = "Email di recupero password inviata a ${email.trim()}."
+                }
+                .onFailure { err ->
+                    _settingsFeedback.value = err.message ?: "Impossibile inviare il recupero password."
+                }
+        }
+    }
+
+    fun syncCloudNow() {
+        viewModelScope.launch {
+            cloudSyncManager.syncNow(manual = true)
+                .onSuccess { summary ->
+                    _settingsFeedback.value = "$summary."
+                }
+        }
+    }
+
+    fun toggleCloudAutoSync(enabled: Boolean) {
+        settingsRepo.update { it.copy(cloudAutoSyncEnabled = enabled) }
+        if (enabled && cloudSyncManager.isSignedIn) {
+            scheduleAutoCloudSync()
+        }
+    }
+
+    fun signOutCloud() {
+        cloudAutoSyncJob?.cancel()
+        cloudSyncManager.signOut()
+        _settingsFeedback.value = "Disconnesso dall'account. I tuoi dati locali restano intatti sul dispositivo."
+    }
+
+    fun deleteCloudDataOnly() {
+        cloudAutoSyncJob?.cancel()
+        viewModelScope.launch {
+            cloudSyncManager.deleteCloudDataOnly()
+                .onSuccess {
+                    _settingsFeedback.value = "Dati eliminati dal Cloud. La libreria locale è rimasta intatta."
+                }
+        }
+    }
+
+    fun deleteAccountAndCloudData() {
+        cloudAutoSyncJob?.cancel()
+        viewModelScope.launch {
+            cloudSyncManager.deleteAccountAndCloudData()
+                .onSuccess {
+                    _settingsFeedback.value = "Account Firebase e dati cloud eliminati. I dati locali restano sul dispositivo."
+                }
+        }
+    }
+
+    fun clearCloudError() = cloudSyncManager.clearError()
 
     private fun restoreDetailIfNeeded() {
         val savedId = savedStateHandle.get<String>(KEY_SAVED_DETAIL_ID)?.takeIf { it.isNotBlank() } ?: return
@@ -645,11 +771,14 @@ class AppViewModel(
         for (seq in found) {
             if (!favoritesRepo.isFavorite(seq.newSeason.uniqueKey)) {
                 favoritesRepo.toggleFavorite(seq.newSeason)
+                syncMetaRepo.recordFavoriteToggled(seq.newSeason.uniqueKey, isFavorite = true)
             }
             trackedRepo.setAnimeNotificationEnabled(seq.newSeason.uniqueKey, enabled = true)
+            syncMetaRepo.recordNotifToggled(seq.newSeason.uniqueKey, enabled = true)
             trackedRepo.markSequelDiscovered(seq.newSeason.uniqueKey)
             notificationManager.recordKnownEpisodeCount(seq.newSeason, seq.newSeason.releasedEpisodes)
         }
+        scheduleAutoCloudSync()
         _discoveredSequels.update { existing ->
             val existingKeys = existing.map { it.newSeason.uniqueKey }.toSet()
             existing + found.filter { it.newSeason.uniqueKey !in existingKeys }
@@ -676,11 +805,13 @@ class AppViewModel(
         val currentlyEnabled = trackedRepo.isEnabledForAnime(anime.uniqueKey, favKeys, watchingKeys)
         val nextEnabled = !currentlyEnabled
         trackedRepo.setAnimeNotificationEnabled(anime.uniqueKey, nextEnabled)
+        syncMetaRepo.recordNotifToggled(anime.uniqueKey, nextEnabled)
         if (nextEnabled) {
             // Ensure anime tracked via bell from Calendar/Detail is also retained in Favorites so
             // background notification worker and personalized Calendar always include it.
             if (anime.uniqueKey !in favKeys && anime.uniqueKey !in watchingKeys) {
                 favoritesRepo.toggleFavorite(anime)
+                syncMetaRepo.recordFavoriteToggled(anime.uniqueKey, isFavorite = true)
             }
             val loadedEpCount = if (_detailState.value.anime?.uniqueKey == anime.uniqueKey) {
                 _detailState.value.episodes.size
@@ -689,6 +820,7 @@ class AppViewModel(
             }
             notificationManager.recordKnownEpisodeCount(anime, maxOf(loadedEpCount, anime.releasedEpisodes))
         }
+        scheduleAutoCloudSync()
     }
 
     fun ensureGenresLoaded() {
@@ -1019,6 +1151,7 @@ class AppViewModel(
     fun toggleFavorite(anime: AnimeItem) {
         val wasFav = favoritesRepo.isFavorite(anime.uniqueKey)
         favoritesRepo.toggleFavorite(anime)
+        syncMetaRepo.recordFavoriteToggled(anime.uniqueKey, isFavorite = !wasFav)
         if (!wasFav) {
             val loadedEpCount = if (_detailState.value.anime?.uniqueKey == anime.uniqueKey) {
                 _detailState.value.episodes.size
@@ -1027,15 +1160,33 @@ class AppViewModel(
             }
             notificationManager.recordKnownEpisodeCount(anime, maxOf(loadedEpCount, anime.releasedEpisodes))
         }
+        scheduleAutoCloudSync()
     }
 
-    fun removeFavorite(uniqueKey: String) = favoritesRepo.remove(uniqueKey)
-    fun removeHistory(uniqueKey: String) = historyRepo.remove(uniqueKey)
+    fun removeFavorite(uniqueKey: String) {
+        favoritesRepo.remove(uniqueKey)
+        syncMetaRepo.recordFavoriteToggled(uniqueKey, isFavorite = false)
+        scheduleAutoCloudSync()
+    }
+
+    fun removeHistory(uniqueKey: String) {
+        historyRepo.remove(uniqueKey)
+        syncMetaRepo.recordTrackerRemoved(uniqueKey)
+        scheduleAutoCloudSync()
+    }
+
     fun removeFromTracker(uniqueKey: String) {
         historyRepo.remove(uniqueKey)
         favoritesRepo.remove(uniqueKey)
+        syncMetaRepo.recordTrackerRemoved(uniqueKey)
+        scheduleAutoCloudSync()
     }
-    fun hideFromContinueWatching(uniqueKey: String) = historyRepo.hideFromContinueWatching(uniqueKey)
+
+    fun hideFromContinueWatching(uniqueKey: String) {
+        historyRepo.hideFromContinueWatching(uniqueKey)
+        syncMetaRepo.recordTrackerActive(uniqueKey)
+        scheduleAutoCloudSync()
+    }
 
     fun setAnimeTrackerStatus(
         anime: AnimeItem,
@@ -1043,6 +1194,8 @@ class AppViewModel(
         loadedEpisodes: List<EpisodeItem> = emptyList(),
     ) {
         historyRepo.setTrackerStatus(anime = anime, status = status, loadedEpisodes = loadedEpisodes)
+        syncMetaRepo.recordTrackerActive(anime.uniqueKey)
+        scheduleAutoCloudSync()
     }
 
     fun saveAnimeTrackerMetadata(
@@ -1057,6 +1210,8 @@ class AppViewModel(
             rewatchCount = rewatchCount,
             personalNote = note,
         )
+        syncMetaRepo.recordTrackerActive(anime.uniqueKey)
+        scheduleAutoCloudSync()
     }
 
     fun toggleEpisodeWatched(
@@ -1071,6 +1226,8 @@ class AppViewModel(
             watched = watched,
             totalLoadedEpisodes = allEpisodes,
         )
+        syncMetaRepo.recordTrackerActive(anime.uniqueKey)
+        scheduleAutoCloudSync()
     }
 
     fun markEpisodesWatchedUpTo(
@@ -1083,6 +1240,8 @@ class AppViewModel(
             episodes = episodes,
             upToIndexInclusive = index,
         )
+        syncMetaRepo.recordTrackerActive(anime.uniqueKey)
+        scheduleAutoCloudSync()
     }
 
     fun markAllSeasonWatched(anime: AnimeItem, episodes: List<EpisodeItem>) {
@@ -1095,14 +1254,23 @@ class AppViewModel(
         } else {
             historyRepo.setTrackerStatus(anime = anime, status = TrackerStatus.COMPLETED)
         }
+        syncMetaRepo.recordTrackerActive(anime.uniqueKey)
+        scheduleAutoCloudSync()
     }
 
     fun clearAnimeWatchedEpisodes(anime: AnimeItem) {
         historyRepo.clearWatchedEpisodes(anime = anime, keepInWatchlist = true)
+        syncMetaRepo.recordTrackerActive(anime.uniqueKey)
+        scheduleAutoCloudSync()
     }
 
     fun incrementEpisodeFromTracker(anime: AnimeItem): String? {
-        return historyRepo.incrementNextEpisodeWatched(anime = anime)
+        val next = historyRepo.incrementNextEpisodeWatched(anime = anime)
+        if (next != null) {
+            syncMetaRepo.recordTrackerActive(anime.uniqueKey)
+            scheduleAutoCloudSync()
+        }
+        return next
     }
 
     fun enqueueDownload(anime: AnimeItem, episode: EpisodeItem) = downloadRepo.enqueueDownload(anime, episode)
@@ -1208,7 +1376,12 @@ class AppViewModel(
     }
 
     fun closePlayer() {
+        val closingKey = _activePlayer.value?.anime?.uniqueKey
         _activePlayer.value = null
+        if (closingKey != null) {
+            syncMetaRepo.recordTrackerActive(closingKey)
+        }
+        scheduleAutoCloudSync()
     }
 
     fun refreshCacheSize() {
@@ -1222,6 +1395,8 @@ class AppViewModel(
     fun setFavoriteNotificationsEnabled(enabled: Boolean) {
         val interval = settings.value.notifyCheckIntervalHours
         settingsRepo.update { it.copy(notifyFavoriteEpisodes = enabled) }
+        syncMetaRepo.recordPortablePrefsUpdated()
+        scheduleAutoCloudSync()
         notificationManager.syncPeriodicSchedule(enabled = enabled, intervalHours = interval)
         _settingsFeedback.value = if (enabled) {
             "Notifiche anime seguiti attive (controllo automatico ogni ${interval}h + rilevamento nuove stagioni)."
@@ -1345,11 +1520,41 @@ class AppViewModel(
     ) {
         when (event) {
             SettingsEvent.NavigateBack -> onNavigateBack()
-            is SettingsEvent.ChangeThemeMode -> settingsRepo.update { it.copy(themeMode = event.mode) }
-            is SettingsEvent.ToggleDynamicColors -> settingsRepo.update { it.copy(dynamicColors = event.enabled) }
-            is SettingsEvent.ToggleAutoSkipIntro -> settingsRepo.update { it.copy(autoSkipIntro = event.enabled) }
-            is SettingsEvent.ToggleAutoSkipOutro -> settingsRepo.update { it.copy(autoSkipOutro = event.enabled) }
-            is SettingsEvent.ToggleAutoPip -> settingsRepo.update { it.copy(autoPipEnabled = event.enabled) }
+            is SettingsEvent.SignInWithGoogle -> signInWithGoogle(event.activityContext)
+            is SettingsEvent.SignInWithEmail -> signInWithEmail(event.email, event.password)
+            is SettingsEvent.SignUpWithEmail -> signUpWithEmail(event.email, event.password, event.displayName)
+            is SettingsEvent.ResetPassword -> sendPasswordReset(event.email)
+            SettingsEvent.SyncCloudNow -> syncCloudNow()
+            is SettingsEvent.ToggleCloudAutoSync -> toggleCloudAutoSync(event.enabled)
+            SettingsEvent.SignOutCloud -> signOutCloud()
+            SettingsEvent.DeleteCloudDataOnly -> deleteCloudDataOnly()
+            SettingsEvent.DeleteCloudAccountAndData -> deleteAccountAndCloudData()
+            SettingsEvent.ClearCloudError -> clearCloudError()
+            is SettingsEvent.ChangeThemeMode -> {
+                settingsRepo.update { it.copy(themeMode = event.mode) }
+                syncMetaRepo.recordPortablePrefsUpdated()
+                scheduleAutoCloudSync()
+            }
+            is SettingsEvent.ToggleDynamicColors -> {
+                settingsRepo.update { it.copy(dynamicColors = event.enabled) }
+                syncMetaRepo.recordPortablePrefsUpdated()
+                scheduleAutoCloudSync()
+            }
+            is SettingsEvent.ToggleAutoSkipIntro -> {
+                settingsRepo.update { it.copy(autoSkipIntro = event.enabled) }
+                syncMetaRepo.recordPortablePrefsUpdated()
+                scheduleAutoCloudSync()
+            }
+            is SettingsEvent.ToggleAutoSkipOutro -> {
+                settingsRepo.update { it.copy(autoSkipOutro = event.enabled) }
+                syncMetaRepo.recordPortablePrefsUpdated()
+                scheduleAutoCloudSync()
+            }
+            is SettingsEvent.ToggleAutoPip -> {
+                settingsRepo.update { it.copy(autoPipEnabled = event.enabled) }
+                syncMetaRepo.recordPortablePrefsUpdated()
+                scheduleAutoCloudSync()
+            }
             is SettingsEvent.ToggleWifiOnlyDownloads -> settingsRepo.update { it.copy(wifiOnlyDownloads = event.enabled) }
             is SettingsEvent.ToggleAutoCheckUpdates -> settingsRepo.update { it.copy(autoCheckUpdates = event.enabled) }
             is SettingsEvent.ToggleFavoriteNotifications -> {
@@ -1362,13 +1567,19 @@ class AppViewModel(
             is SettingsEvent.ChangeNotifyIntervalHours -> {
                 val safeHours = event.hours.coerceIn(1, 24)
                 settingsRepo.update { it.copy(notifyCheckIntervalHours = safeHours) }
+                syncMetaRepo.recordPortablePrefsUpdated()
+                scheduleAutoCloudSync()
                 if (settings.value.notifyFavoriteEpisodes) {
                     notificationManager.syncPeriodicSchedule(enabled = true, intervalHours = safeHours)
                 }
                 _settingsFeedback.value = "Intervallo controllo impostato a ogni ${safeHours}h."
             }
             SettingsEvent.CheckFavoriteEpisodesNow -> checkFavoriteEpisodesNow()
-            is SettingsEvent.ToggleSuiteTvQuickAction -> settingsRepo.update { it.copy(suiteTvQuickAction = event.enabled) }
+            is SettingsEvent.ToggleSuiteTvQuickAction -> {
+                settingsRepo.update { it.copy(suiteTvQuickAction = event.enabled) }
+                syncMetaRepo.recordPortablePrefsUpdated()
+                scheduleAutoCloudSync()
+            }
             SettingsEvent.ExportSuiteTvHistory -> onLaunchExportSuiteTv()
             SettingsEvent.ImportSuiteTvHistory -> onLaunchImportSuiteTv()
             SettingsEvent.OpenSuiteTv -> onOpenSuiteTv()
@@ -1809,6 +2020,9 @@ class AppViewModel(
                     if (mergedFavorites.isNotEmpty()) {
                         favoritesRepo.mergeImport(mergedFavorites.distinctBy { it.uniqueKey })
                     }
+                    if (syncedFavoriteKeys.isNotEmpty()) {
+                        syncMetaRepo.recordFavoritesImported(syncedFavoriteKeys)
+                    }
                     intArrayOf(
                         matchedShowsCount,
                         matchedEpisodesCount,
@@ -1820,6 +2034,9 @@ class AppViewModel(
             }
             _isImportingSuiteTv.value = false
             _suiteTvSyncProgress.value = null
+            if ((result.getOrNull()?.getOrNull(0) ?: 0) > 0 || (result.getOrNull()?.getOrNull(2) ?: 0) > 0) {
+                scheduleAutoCloudSync()
+            }
             _settingsFeedback.value = result.fold(
                 onSuccess = { counts ->
                     val shows = counts[0]
@@ -2163,6 +2380,9 @@ class AppViewModel(
             favoritesRepo.mergeImport(parsed.favorites)
             trackedRepo.mergeImport(parsed.trackedNotifications)
             settingsRepo.replace(parsed.settings)
+            syncMetaRepo.recordFavoritesImported(parsed.favorites.map { it.uniqueKey })
+            syncMetaRepo.recordPortablePrefsUpdated()
+            scheduleAutoCloudSync()
             notificationManager.syncPeriodicSchedule(
                 enabled = parsed.settings.notifyFavoriteEpisodes,
                 intervalHours = parsed.settings.notifyCheckIntervalHours,

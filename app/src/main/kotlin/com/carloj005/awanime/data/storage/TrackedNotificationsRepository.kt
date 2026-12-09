@@ -73,6 +73,10 @@ class TrackedNotificationsRepository(
         }
     }
 
+    fun replace(newPrefs: TrackedNotificationPrefs) {
+        store.update { newPrefs }
+    }
+
     suspend fun flush() = store.flush()
 
     companion object {

@@ -43,6 +43,10 @@ class FavoritesRepository(
         store.update { current -> current.filterNot { it.uniqueKey == uniqueKey } }
     }
 
+    fun replaceAll(items: List<AnimeItem>) {
+        store.update { items.distinctBy { it.uniqueKey } }
+    }
+
     fun mergeImport(imported: List<AnimeItem>) {
         if (imported.isEmpty()) return
         store.update { current ->

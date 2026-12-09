@@ -444,11 +444,15 @@ private fun AwAnimeRoot(
     val notifPrefs by vm.trackedNotificationPrefs.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val cloudAccountState by vm.cloudAccountState.collectAsStateWithLifecycle()
     val activePlayer by vm.activePlayer.collectAsStateWithLifecycle()
     val currentActivePlayer by rememberUpdatedState(activePlayer)
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                vm.onAppForegrounded()
+            }
             if (event == Lifecycle.Event.ON_RESUME && currentActivePlayer == null) {
                 vm.refreshHomeIfStale()
             }
@@ -565,6 +569,7 @@ private fun AwAnimeRoot(
         BackHandler { showSettings = false }
         SettingsScreen(
             settings = settings,
+            cloudState = cloudAccountState,
             updateState = updateState,
             cacheBytes = cacheSizeBytes,
             activeDomain = homeState.activeDomain,
@@ -769,6 +774,14 @@ private fun AwAnimeRoot(
                         onToggleFavorite = { vm.toggleFavorite(it) },
                         onToggleNotification = { vm.toggleAnimeNotification(it) },
                         onRemoveFromTracker = { vm.removeFromTracker(it) },
+                        cloudState = cloudAccountState,
+                        onSignInGoogle = { vm.signInWithGoogle(context) },
+                        onSignInEmail = { email, pwd -> vm.signInWithEmail(email, pwd) },
+                        onSignUpEmail = { email, pwd, name -> vm.signUpWithEmail(email, pwd, name) },
+                        onResetPassword = { email -> vm.sendPasswordReset(email) },
+                        onSyncCloudNow = { vm.syncCloudNow() },
+                        onOpenAccountSettings = { showSettings = true },
+                        onClearCloudError = { vm.clearCloudError() },
                     )
                 }
 

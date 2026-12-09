@@ -681,6 +681,10 @@ class HistoryRepository(
         store.update { emptyList() }
     }
 
+    fun replaceAll(entries: List<WatchHistoryEntry>) {
+        store.update { entries.sortedByDescending { it.updatedAt } }
+    }
+
     fun mergeImport(imported: List<WatchHistoryEntry>) {
         if (imported.isEmpty()) return
         store.update { current ->

@@ -3,6 +3,16 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.6.0
+
+✨ Novità
+• Account & Cloud Sync opzionale e gratuito: accedi con Google (1 tocco) oppure Email e Password dalla nuova scheda in cima alle Impostazioni o dall'icona nuvola nella Libreria.
+• Sincronizzazione multi-dispositivo privata: mantiene allineati automaticamente Tracker, episodi visti, voti, rewatch, note personali, preferiti, notifiche per anime e preferenze principali tra tutti i tuoi dispositivi senza mai perdere dati.
+• Controllo totale sulla privacy: l'app resta 100% utilizzabile anche offline e senza account; in qualsiasi momento puoi fare logout o eliminare i dati dal cloud e l'account mantenendo intatti i dati locali sul telefono.
+
+🛠️ Correzioni
+• Gestione intelligente di rimozioni e modifiche simultanee tra più dispositivi (unione episodi visti senza perdite ed eliminazione sincronizzata di titoli rimossi o tolti dai preferiti).
+
 ## v1.5.0
 
 ✨ Novità

@@ -4,6 +4,17 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.6.0 — Account & Cloud Sync Firebase Privato (Issue #10 — Fase 2)
+- **Firebase Auth & Cloud Firestore (Piano Gratuito Spark, `eur3`)**:
+  - Login facoltativo **Google Sign-In (Android Credential Manager 1-tap)** ed **Email/Password** (accesso, registrazione e recupero password) in cima a `SettingsScreen` (`AccountCloudSyncCard`) e accesso rapido dall'header della **Libreria** (`LibraryCloudSyncPill` + `LibraryCloudSyncQuickSheet`).
+  - Persistenza 100% **local-first**: l'app continua a funzionare completamente offline e senza account; anche in caso di logout o eliminazione dati cloud / account, i dati locali sul dispositivo restano intatti.
+- **Motore di Merge Lossless Multi-Dispositivo (`data/sync/CloudSyncModels.kt` & `CloudSyncManager.kt`)**:
+  - Snapshot compatto (`CompactWatchedEpisodes`, strip della trama ridondante in cloud preservata in locale) con suddivisione automatica in chunk `<= 700 KB` (`users/{uid}` inline fino a ~600 anime → 1 lettura / 1 scrittura per sync; overflow automatico in `users/{uid}/chunks/chunk_N` per librerie enormi).
+  - Unione episodi visti senza perdite, LWW su `trackerStatus` (`statusUpdatedAt`), `userRating` / `rewatchCount` / `personalNote` (`metaUpdatedAt`), preferiti e notifiche per anime, più tombstone di eliminazione (`sync_meta.json`) contro la resurrezione dei titoli rimossi.
+  - Sincronizzazione automatica con debounce `2.5s` sulle modifiche al Tracker/Preferiti e alla chiusura del player (zero scritture durante la riproduzione video), pull in background al rientro in app (cooldown `90s`) e regole Firestore (`firestore.rules`) isolate per `request.auth.uid == userId` con validazione schema e dimensioni.
+- **Build Open-Source & CI Sicura**:
+  - `app/google-services.json` escluso da git (`.gitignore`) e iniettato solo nelle release ufficiali via GitHub Secret `GOOGLE_SERVICES_JSON_BASE64`; plugin `com.google.gms.google-services` applicato in modo condizionale così eventuali fork/PR senza segreti compilano e funzionano in modalità solo-locale.
+
 ## Novità v1.5.0 — Tracker Serie Nativo Completo (Issue #10 — Fase 1)
 - **Nuovo Hub Tracker nella tab Libreria (`HistoryScreen`)**:
   - 5 liste di stato (`In visione`, `Da vedere`, `Completati`, `In pausa`, `Abbandonati`) + vista `Tutti`, filtro rapido `Preferiti ❤️`, ordinamento (`Recenti`, `Titolo A-Z`, `Il mio voto ★`, `Progresso`), ricerca estesa anche alle note personali e toggle **`Raggruppa stagioni`** per raccogliere i franchise multi-stagione in card espandibili.

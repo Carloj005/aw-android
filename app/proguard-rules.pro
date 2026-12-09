@@ -21,6 +21,24 @@
 }
 -keepclassmembers enum com.carloj005.awanime.data.model.** { *; }
 
+# Keep kotlinx.serialization generated serializers & companions for Cloud Sync DTOs
+-keep,includedescriptorclasses class com.carloj005.awanime.data.sync.**$$serializer { *; }
+-keepclassmembers class com.carloj005.awanime.data.sync.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.carloj005.awanime.data.sync.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers enum com.carloj005.awanime.data.sync.** { *; }
+
+# Firebase ComponentRegistrar reflective constructors (R8 Full Mode in AGP 9)
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+-dontwarn io.grpc.**
+-dontwarn com.google.appengine.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+
 # Keep Coil ImageLoaderFactory implementation on AwAnimeApp (checked via `is ImageLoaderFactory`)
 -keep class coil.ImageLoaderFactory { *; }
 -keep class com.carloj005.awanime.AwAnimeApp implements coil.ImageLoaderFactory {

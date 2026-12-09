@@ -99,7 +99,10 @@ import com.carloj005.awanime.data.model.computeTrackerStats
 import com.carloj005.awanime.data.model.formatTimeMs
 import com.carloj005.awanime.data.network.SearchUtils
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
+import com.carloj005.awanime.data.sync.CloudAccountUiState
 import com.carloj005.awanime.ui.components.BadgePill
+import com.carloj005.awanime.ui.components.LibraryCloudSyncPill
+import com.carloj005.awanime.ui.components.LibraryCloudSyncQuickSheet
 import com.carloj005.awanime.ui.theme.BadgeGreen
 import com.carloj005.awanime.ui.theme.BadgeItaCoral
 import com.carloj005.awanime.ui.theme.BadgeSubBlue
@@ -137,6 +140,14 @@ fun HistoryScreen(
     onToggleFavorite: (AnimeItem) -> Unit,
     onToggleNotification: (AnimeItem) -> Unit,
     onRemoveFromTracker: (String) -> Unit,
+    cloudState: CloudAccountUiState = CloudAccountUiState(),
+    onSignInGoogle: () -> Unit = {},
+    onSignInEmail: (String, String) -> Unit = { _, _ -> },
+    onSignUpEmail: (String, String, String) -> Unit = { _, _, _ -> },
+    onResetPassword: (String) -> Unit = {},
+    onSyncCloudNow: () -> Unit = {},
+    onOpenAccountSettings: () -> Unit = {},
+    onClearCloudError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -147,6 +158,7 @@ fun HistoryScreen(
     var editingItem by remember { mutableStateOf<TrackerItem?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var expandedFranchises by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showCloudSyncSheet by remember { mutableStateOf(false) }
 
     val allTrackerItems = remember(history, favorites) {
         buildTrackerItems(history = history, favorites = favorites)
@@ -180,6 +192,20 @@ fun HistoryScreen(
     }
     val franchiseGroups = remember(visibleItems, groupByFranchise) {
         if (!groupByFranchise) emptyList() else groupTrackerItemsByFranchise(visibleItems)
+    }
+
+    if (showCloudSyncSheet) {
+        LibraryCloudSyncQuickSheet(
+            cloudState = cloudState,
+            onDismiss = { showCloudSyncSheet = false },
+            onSignInGoogle = onSignInGoogle,
+            onSignInEmail = onSignInEmail,
+            onSignUpEmail = onSignUpEmail,
+            onResetPassword = onResetPassword,
+            onSyncNow = onSyncCloudNow,
+            onOpenAccountSettings = onOpenAccountSettings,
+            onClearError = onClearCloudError,
+        )
     }
 
     editingItem?.let { item ->
@@ -223,12 +249,21 @@ fun HistoryScreen(
                 fontSize = 24.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
-            if (allTrackerItems.isNotEmpty()) {
-                BadgePill(
-                    text = "${allTrackerItems.size} anime",
-                    backgroundColor = cs.primaryContainer,
-                    contentColor = cs.onPrimaryContainer,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LibraryCloudSyncPill(
+                    cloudState = cloudState,
+                    onClick = { showCloudSyncSheet = true },
                 )
+                if (allTrackerItems.isNotEmpty()) {
+                    BadgePill(
+                        text = "${allTrackerItems.size} anime",
+                        backgroundColor = cs.primaryContainer,
+                        contentColor = cs.onPrimaryContainer,
+                    )
+                }
             }
         }
 

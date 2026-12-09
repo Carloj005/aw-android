@@ -1,0 +1,163 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following private per-user
+// cloud sync data structures for the AW Anime Android app:
+//
+// Collection: users
+// Document ID: {userId} (must equal Firebase Auth request.auth.uid)
+// Access: Direct get, create, update, and delete by the document owner only.
+//         `list` is intentionally denied to prevent user ID enumeration.
+// Fields:
+//   - schemaVersion: int (required, 1..10) - sync payload schema version
+//   - updatedAtMs: int (required, > 0 and <= 9999999999999) - client sync timestamp (epoch ms)
+//   - chunkCount: int (required, 0..25) - number of chunk documents in users/{userId}/chunks
+//   - entryCount: int (required, 0..10000) - total watch-history entries synced
+//   - favoritesCount: int (required, 0..10000) - total favorites synced
+//   - inlinePayloadJson: string (required, size <= 850000) - inline JSON payload (empty when chunked)
+//   - deviceModel: string (optional, size <= 120) - syncing Android device model
+//   - appVersion: string (optional, size <= 40) - syncing AW Anime app version
+//
+// Collection: users/{userId}/chunks
+// Document ID: {chunkId} (must match '^chunk_[0-9]{1,2}$' and equal 'chunk_' + string(chunkIndex))
+// Access: get, list, create, update, and delete by the owning {userId} only.
+// Fields:
+//   - chunkIndex: int (required, 0..24, immutable via chunkId binding) - zero-based chunk index
+//   - updatedAtMs: int (required, > 0 and <= 9999999999999) - chunk write timestamp (epoch ms)
+//   - payloadJson: string (required, size <= 850000) - JSON chunk payload
+//
+// All other collections and nested paths are denied by default.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Verify caller is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Verify authenticated caller owns the target userId document path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify document contains no fields outside the allowed schema
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Verify document contains every required schema field
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Verify an integer falls within inclusive [minVal, maxVal] bounds
+    function isIntInRange(value, minVal, maxVal) {
+      return value is int && value >= minVal && value <= maxVal;
+    }
+
+    // Verify a positive millisecond epoch integer (capped at year 2286 to prevent overflow)
+    function isValidEpochMs(value) {
+      return value is int && value > 0 && value <= 9999999999999;
+    }
+
+    // Verify a required string respects its maximum character limit
+    function isValidString(value, maxLen) {
+      return value is string && value.size() <= maxLen;
+    }
+
+    // Verify an optional string field (if present, must be a non-null string within maxLen)
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (MUST be called in both create and update)
+    // ===============================================================
+
+    function isValidUserSyncDoc(data) {
+      return hasOnlyAllowedFields(data, [
+               'schemaVersion',
+               'updatedAtMs',
+               'deviceModel',
+               'appVersion',
+               'chunkCount',
+               'entryCount',
+               'favoritesCount',
+               'inlinePayloadJson'
+             ]) &&
+             hasRequiredFields(data, [
+               'schemaVersion',
+               'updatedAtMs',
+               'chunkCount',
+               'entryCount',
+               'favoritesCount',
+               'inlinePayloadJson'
+             ]) &&
+             isIntInRange(data.schemaVersion, 1, 10) &&
+             isValidEpochMs(data.updatedAtMs) &&
+             isIntInRange(data.chunkCount, 0, 25) &&
+             isIntInRange(data.entryCount, 0, 10000) &&
+             isIntInRange(data.favoritesCount, 0, 10000) &&
+             isValidString(data.inlinePayloadJson, 850000) &&
+             isValidOptionalString(data, 'deviceModel', 120) &&
+             isValidOptionalString(data, 'appVersion', 40);
+    }
+
+    function isValidChunkDoc(data, chunkId) {
+      return chunkId.matches('^chunk_[0-9]{1,2}$') &&
+             hasOnlyAllowedFields(data, [
+               'chunkIndex',
+               'updatedAtMs',
+               'payloadJson'
+             ]) &&
+             hasRequiredFields(data, [
+               'chunkIndex',
+               'updatedAtMs',
+               'payloadJson'
+             ]) &&
+             isIntInRange(data.chunkIndex, 0, 24) &&
+             chunkId == 'chunk_' + string(data.chunkIndex) &&
+             isValidEpochMs(data.updatedAtMs) &&
+             isValidString(data.payloadJson, 850000);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Per-user private sync manifest and inline snapshot.
+    // `list` is omitted (denied) so callers cannot enumerate other user IDs.
+    match /users/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId) &&
+                               isValidUserSyncDoc(request.resource.data);
+
+      // Per-user chunked sync payloads (strictly bounded to chunk_0..chunk_24).
+      // Parent existence is intentionally not enforced so first-time batched or
+      // two-phase chunk uploads and account-wipe deletes work without extra reads.
+      match /chunks/{chunkId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidChunkDoc(request.resource.data, chunkId);
+      }
+    }
+
+    // ===============================================================
+    // Default Deny
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

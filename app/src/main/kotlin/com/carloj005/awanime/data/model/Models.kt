@@ -116,6 +116,7 @@ data class AppSettings(
     val notifyFavoriteEpisodes: Boolean = false,
     val notifyCheckIntervalHours: Int = 3,
     val suiteTvQuickAction: Boolean = true,
+    val cloudAutoSyncEnabled: Boolean = true,
     val recentQueries: List<String> = emptyList(),
 )
 

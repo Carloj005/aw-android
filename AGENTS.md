@@ -7,7 +7,7 @@ Project instructions and engineering invariants for Antigravity / AI coding agen
 - **Stack**: Kotlin 2.3, Jetpack Compose, Material You 3 Expressive, Media3 ExoPlayer (HLS/MP4), OkHttp 4, Coil 2, WorkManager 2.10, `kotlinx.serialization`, `kotlinx.coroutines`.
 - **SDK & Build**: `minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`, `buildToolsVersion = "36.1.0"`, **JDK 21** (`jvmToolchain(21)`), AGP `9.0.1` (R8 Full Mode enabled for release).
 - **Website (GitHub Pages)**: Served from `main:/docs` at `https://carloj005.github.io/aw-android/` (`docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/favicon.svg`, `docs/.nojekyll`).
-- **Latest baseline**: `v1.5.0` (`versionCode = 17`).
+- **Latest baseline**: `v1.6.0` (`versionCode = 18`).
 
 ## 2. Architecture Map
 All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
@@ -27,6 +27,7 @@ All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
   - `JsonFileStore.kt`: Thread-safe async JSON persistence on `Dispatchers.IO`, conflated writes, atomic `.tmp` rename, `.corrupt.bak` recovery.
   - `SettingsRepository.kt`, `FavoritesRepository.kt`, `HistoryRepository.kt` (lossless per-episode `mergeImport` + `syncKnownEpisodeAvailability`), `TrackedNotificationsRepository.kt` (per-anime bell opt-in/mute + discovered sequel tracking).
   - `DownloadRepository.kt` + `DownloadWorker.kt`: Foreground `WorkManager` downloads with HTTP `Range` resume, canonical path-traversal checks, and immediate `call.cancel()`.
+- `data/sync/`: `CloudSyncModels.kt` (`SyncMetadataRepository`, `CompactWatchedEpisodes`, `CloudChunkCodec`, deterministic `CloudSyncMerger` with tombstones & LWW) + `CloudSyncManager.kt` (Firebase Auth Google Credential Manager + Email/Password, Cloud Firestore `users/{uid}` chunked private sync, graceful local-only fallback when `google-services.json` is absent).
 - `data/notifications/`: `FavoriteEpisodeNotificationManager.kt` + `FavoriteEpisodesCheckWorker.kt` + `SequelTracker.kt` (per-anime bell filtering, silent first-run baseline, automatic next-season & future-sequel detection/auto-save, Android 13+ `POST_NOTIFICATIONS`, deep-link tap to `DetailScreen`).
 - `data/integrations/`:
   - `AnimeUnityDeepLink.kt`: Security-validated parser for `animeunity.*` links (`/anime/<id>-<slug>`, `/anime/<id>-<slug>/<videoId>`, `/calendario`, `/archivio`, `/top-anime`) + `ACTION_APP_OPEN_BY_DEFAULT_SETTINGS` helper.
@@ -53,8 +54,9 @@ All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
    - Keep `app/src/main/res/xml/backup_rules.xml` and `data_extraction_rules.xml` `<include>`-only (Android Lint rejects `<exclude>` outside `<include>` paths).
 5. **Continue Watching**:
    - Home "Continua a guardare" filters by `entry.shouldShowInContinueWatching` (`!entry.isCaughtUp`); keep full history in Libreria -> Cronologia.
-6. **Secrets**:
-   - Never commit `*.jks`, `signing.properties`, tokens, or print raw signing passwords.
+6. **Secrets & Firebase Config**:
+   - Never commit `*.jks`, `signing.properties`, `app/google-services.json`, `.firebaserc`, tokens, or print raw signing passwords/API keys.
+   - `app/build.gradle.kts` applies `com.google.gms.google-services` conditionally only when `app/google-services.json` exists (decoded in CI from `GOOGLE_SERVICES_JSON_BASE64`); keep `com.carloj005.awanime.data.sync.**$$serializer` and `com.google.firebase.components.ComponentRegistrar` `<init>()` preserved in `app/proguard-rules.pro`.
 
 ## 4. Build, Test & Release Workflow
 ### Local verification (Linux / macOS / Windows)

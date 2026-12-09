@@ -6,6 +6,10 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+if (file("google-services.json").exists()) {
+  apply(plugin = "com.google.gms.google-services")
+}
+
 val signingPropsFile = file("${System.getProperty("user.home")}/.aw-android-signing/signing.properties")
 val signingProps = Properties().apply {
   if (signingPropsFile.exists()) {
@@ -33,8 +37,8 @@ android {
     applicationId = "com.carloj005.awanime"
     minSdk = 26
     targetSdk = 36
-    versionCode = 17
-    versionName = "1.5.0"
+    versionCode = 18
+    versionName = "1.6.0"
     buildConfigField("String", "GITHUB_REPO", "\"Carloj005/aw-android\"")
     buildConfigField("String", "BUG_REPORT_ENDPOINT", "\"https://aw-anime-reports.carloj005.workers.dev/report\"")
   }
@@ -112,6 +116,14 @@ dependencies {
   implementation(libs.media3.datasource.okhttp)
   implementation(libs.media3.ui)
   implementation(libs.androidx.work.runtime.ktx)
+
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.auth)
+  implementation(libs.firebase.firestore)
+  implementation(libs.kotlinx.coroutines.play.services)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services.auth)
+  implementation(libs.googleid)
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
