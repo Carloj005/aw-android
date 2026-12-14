@@ -3,6 +3,12 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.8.1
+
+🛠️ Correzioni
+• Risolto il mancato caricamento di molti sfondi banner e copertine salvate: le immagini vecchie vengono ora reindirizzate in automatico al dominio attivo.
+• La finestra di personalizzazione del profilo non si chiude più per sbaglio mentre scorri gli sfondi o compili i campi, e ora include un'anteprima immediata dello sfondo scelto.
+
 ## v1.8.0
 
 ✨ Novità

@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Edit
@@ -55,12 +58,14 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,13 +79,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -204,18 +214,17 @@ fun ProfileHeroHeaderCard(
                     .fillMaxWidth()
                     .height(118.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.linearGradient(colors = listOf(accentTop, accentBot))),
+                )
                 if (!effectiveBanner.isNullOrBlank()) {
                     AsyncImage(
                         model = effectiveBanner,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Brush.linearGradient(colors = listOf(accentTop, accentBot))),
                     )
                 }
                 Box(
@@ -836,7 +845,24 @@ fun ProfileEditBottomSheet(
     ) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden },
+    )
+    val blockSheetDragDown = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = if (available.y > 0f) Offset(0f, available.y) else Offset.Zero
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+        }
+    }
     var displayName by remember(profile) { mutableStateOf(profile.displayName) }
     var username by remember(profile) { mutableStateOf(profile.username) }
     var bio by remember(profile) { mutableStateOf(profile.bio) }
@@ -861,29 +887,62 @@ fun ProfileEditBottomSheet(
         }
     }
 
-    val animeWithImages = remember(libraryAnime) {
-        libraryAnime.filter { !it.displayImageUrl.isNullOrBlank() }.distinctBy { it.id }.take(24)
+    val avatarCandidates = remember(libraryAnime) {
+        libraryAnime
+            .filter { !it.displayImageUrl.isNullOrBlank() }
+            .distinctBy { it.id.ifBlank { it.uniqueKey } }
+            .take(16)
+    }
+
+    val bannerCandidates = remember(libraryAnime) {
+        libraryAnime
+            .filter { !it.displayBannerUrl.isNullOrBlank() }
+            .distinctBy { it.id.ifBlank { it.uniqueKey } }
+            .sortedByDescending {
+                when {
+                    !it.bannerUrl.isNullOrBlank() -> 2
+                    !it.coverUrl.isNullOrBlank() -> 1
+                    else -> 0
+                }
+            }
+            .take(40)
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = cs.surfaceContainer,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .nestedScroll(blockSheetDragDown)
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Personalizza Profilo",
-                color = cs.onSurface,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Personalizza Profilo",
+                    color = cs.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Chiudi",
+                        tint = cs.onSurfaceVariant,
+                    )
+                }
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -942,13 +1001,14 @@ fun ProfileEditBottomSheet(
                         )
                     }
                 }
-                items(animeWithImages.take(12), key = { "av_${it.uniqueKey}" }) { anime ->
+                items(avatarCandidates, key = { "av_${it.uniqueKey}" }) { anime ->
                     val img = anime.displayImageUrl ?: return@items
                     val isSel = avatarUrl == img
                     Box(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
+                            .background(cs.surfaceContainerHigh)
                             .border(
                                 width = if (isSel) 2.dp else 0.dp,
                                 color = if (isSel) cs.primary else Color.Transparent,
@@ -1014,7 +1074,9 @@ fun ProfileEditBottomSheet(
                 )
             }
 
-            if (animeWithImages.isNotEmpty()) {
+            if (bannerCandidates.isNotEmpty()) {
+                val accentTop = Color((avatarPreset.primaryHex or 0xFF000000L).toInt())
+                val accentBot = Color((avatarPreset.secondaryHex or 0xFF000000L).toInt())
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1034,19 +1096,57 @@ fun ProfileEditBottomSheet(
                         }
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(84.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Brush.linearGradient(colors = listOf(accentTop, accentBot))),
+                ) {
+                    if (!bannerUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = bannerUrl,
+                            contentDescription = "Anteprima sfondo banner",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.55f),
+                                    ),
+                                )
+                            ),
+                    )
+                    Text(
+                        text = if (bannerUrl.isNullOrBlank()) "Sfondo automatico" else "Anteprima sfondo selezionato",
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(animeWithImages, key = { "bn_${it.uniqueKey}" }) { anime ->
+                    items(bannerCandidates, key = { "bn_${it.uniqueKey}" }) { anime ->
                         val url = anime.displayBannerUrl ?: return@items
                         val isSel = bannerUrl == url
                         Box(
                             modifier = Modifier
-                                .width(84.dp)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .width(104.dp)
+                                .height(58.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cs.surfaceContainerHigh)
                                 .border(
-                                    width = if (isSel) 2.dp else 0.dp,
+                                    width = if (isSel) 2.5.dp else 0.dp,
                                     color = if (isSel) cs.primary else Color.Transparent,
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                 )
                                 .clickable { bannerUrl = url },
                         ) {
@@ -1056,6 +1156,19 @@ fun ProfileEditBottomSheet(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                            if (isSel) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selezionato",
+                                    tint = cs.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp)
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.surface),
+                                )
+                            }
                         }
                     }
                 }

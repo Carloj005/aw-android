@@ -47,12 +47,12 @@ class AnimeUnityClient(
     val skipTimeDataSource: SkipTimeRemoteDataSource = SkipTimeRemoteDataSource(httpClients.fastExternalClient),
 ) {
     companion object {
-        const val DEFAULT_BASE_URL = "https://animeunity.cx"
+        const val DEFAULT_BASE_URL = "https://animeunity.cv"
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         private val CANDIDATE_TLDS = listOf(
-            "cx", "co", "so", "to", "tv", "it", "cc", "io", "me", "ac", "org", "net",
+            "cv", "cx", "co", "so", "to", "tv", "it", "cc", "io", "me", "ac", "org", "net",
         )
 
         private const val PREFS_NAME = "aw_anime_prefs"
@@ -100,6 +100,10 @@ class AnimeUnityClient(
         ?: DEFAULT_BASE_URL
         private set
 
+    init {
+        httpClients.updateActiveAnimeUnityOrigin(baseUrl)
+    }
+
     @Volatile
     private var inertiaVersion: String = ""
 
@@ -136,7 +140,7 @@ class AnimeUnityClient(
                 inertiaVersion = ""
             }
 
-            val candidates = linkedSetOf(baseUrl, DEFAULT_BASE_URL, "https://www.animeunity.cx")
+            val candidates = linkedSetOf(baseUrl, DEFAULT_BASE_URL, "https://www.animeunity.cv")
             for (tld in CANDIDATE_TLDS) {
                 candidates.add("https://animeunity.$tld")
                 candidates.add("https://www.animeunity.$tld")
@@ -164,6 +168,7 @@ class AnimeUnityClient(
                         if (code in 200..299 && isValidAnimeUnityHtml(body)) {
                             if (!isTrustedAnimeUnityOrigin(finalOrigin)) break
                             baseUrl = finalOrigin
+                            httpClients.updateActiveAnimeUnityOrigin(finalOrigin)
                             prefs?.edit { putString(KEY_BASE_URL, finalOrigin) }
                             val page = extractInertiaPage(body)
                             inertiaVersion = page?.str("version").orEmpty()

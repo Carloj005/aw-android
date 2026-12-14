@@ -12,6 +12,8 @@ import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.UserProfile
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.network.DohFallbackDns
+import com.carloj005.awanime.data.network.HttpClients
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import com.carloj005.awanime.data.storage.HistoryRepository
 import com.carloj005.awanime.data.storage.JsonFileStore
 import com.carloj005.awanime.data.storage.ProfileRepository
@@ -340,5 +342,31 @@ class V180AuditAndDiscrepanciesTest {
         // 2002:0808:0808::1 embeds 8.8.8.8 (public) -> allowed
         val public6to4 = InetAddress.getByName("2002:0808:0808::1") as Inet6Address
         assertTrue(DohFallbackDns.isGlobalPublicIpv6(public6to4))
+    }
+
+    @Test
+    fun `http clients rewrites stale animeunity image CDN hosts to active TLD and keeps third-party hosts untouched`() {
+        val staleBanner = "https://img.animeunity.cx/anime/151807-37yfQA3ym8PA.jpg?v=2".toHttpUrl()
+        val rewrittenBanner = HttpClients.rewriteAnimeUnityImageHost(staleBanner, "animeunity.cv")
+        assertEquals("https://img.animeunity.cv/anime/151807-37yfQA3ym8PA.jpg?v=2", rewrittenBanner.toString())
+
+        val staleCdn = "https://cdn.animeunity.so/anime/cover.webp".toHttpUrl()
+        val rewrittenCdn = HttpClients.rewriteAnimeUnityImageHost(staleCdn, "www.animeunity.cv")
+        assertEquals("https://cdn.animeunity.cv/anime/cover.webp", rewrittenCdn.toString())
+
+        val googlePhoto = "https://lh3.googleusercontent.com/a/avatar123".toHttpUrl()
+        assertEquals(googlePhoto, HttpClients.rewriteAnimeUnityImageHost(googlePhoto, "animeunity.cv"))
+
+        // Reject untrusted activeDomain overrides
+        assertEquals(staleBanner, HttpClients.rewriteAnimeUnityImageHost(staleBanner, "evil.example.com"))
+
+        val clients = HttpClients()
+        assertEquals("animeunity.cv", clients.activeAnimeUnityDomain)
+        clients.updateActiveAnimeUnityOrigin("https://www.animeunity.to")
+        assertEquals("animeunity.to", clients.activeAnimeUnityDomain)
+        clients.updateActiveAnimeUnityOrigin("http://animeunity.cx")
+        assertEquals("animeunity.to", clients.activeAnimeUnityDomain)
+        clients.updateActiveAnimeUnityOrigin("https://animeunity.cv.evil.com")
+        assertEquals("animeunity.to", clients.activeAnimeUnityDomain)
     }
 }

@@ -105,7 +105,7 @@ data class HomeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val error: String? = null,
-    val activeDomain: String = "animeunity.cx",
+    val activeDomain: String = "animeunity.cv",
 )
 
 data class CalendarUiState(

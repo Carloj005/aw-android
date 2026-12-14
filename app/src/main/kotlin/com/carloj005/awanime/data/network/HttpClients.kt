@@ -3,9 +3,12 @@ package com.carloj005.awanime.data.network
 import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -15,9 +18,41 @@ import java.util.concurrent.TimeUnit
  */
 class HttpClients {
 
+    companion object {
+        const val DEFAULT_ANIME_UNITY_DOMAIN = "animeunity.cv"
+        private val VALID_APEX_DOMAIN_REGEX = Regex("""^animeunity\.[a-z]{2,10}$""")
+        private val REWRITABLE_IMAGE_HOST_REGEX =
+            Regex("""^((?:img|cdn|static)\.)?animeunity\.[a-z]{2,10}$""")
+
+        fun rewriteAnimeUnityImageHost(url: HttpUrl, activeDomain: String): HttpUrl {
+            val cleanDomain = activeDomain.trim().lowercase(Locale.ROOT).removePrefix("www.")
+            if (!VALID_APEX_DOMAIN_REGEX.matches(cleanDomain)) return url
+            val host = url.host.lowercase(Locale.ROOT)
+            val match = REWRITABLE_IMAGE_HOST_REGEX.matchEntire(host) ?: return url
+            val prefix = match.groupValues[1]
+            val targetHost = "$prefix$cleanDomain"
+            if (targetHost == host) return url
+            return url.newBuilder().host(targetHost).build()
+        }
+    }
+
     val sharedDispatcher = Dispatcher()
     val dohDns = DohFallbackDns(sharedDispatcher)
     private val sessionCookieJar = MemoryCookieJar()
+
+    @Volatile
+    var activeAnimeUnityDomain: String = DEFAULT_ANIME_UNITY_DOMAIN
+        private set
+
+    fun updateActiveAnimeUnityOrigin(originUrl: String) {
+        if (!UrlSecurityPolicy.isTrustedAnimeUnityOrigin(originUrl)) return
+        val host = originUrl.trim().toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT)
+            ?.removePrefix("www.")
+            ?: return
+        if (VALID_APEX_DOMAIN_REGEX.matches(host)) {
+            activeAnimeUnityDomain = host
+        }
+    }
 
     fun clearSessionCookies() {
         sessionCookieJar.clear()
@@ -83,19 +118,30 @@ class HttpClients {
         .readTimeout(35, TimeUnit.SECONDS)
         .build()
 
-    /** Client per caricamento locandine/banner via Coil (con User-Agent browser mobile). */
+    /** Client per caricamento locandine/banner via Coil (con User-Agent browser mobile e rewrite TLD AnimeUnity). */
     val imageClient: OkHttpClient = baseClient.newBuilder()
         .addInterceptor { chain ->
-            val req = chain.request()
-            if (req.header("User-Agent") != null) {
-                chain.proceed(req)
-            } else {
-                chain.proceed(
-                    req.newBuilder()
-                        .header("User-Agent", AnimeUnityClient.USER_AGENT)
-                        .build()
-                )
+            val origReq = chain.request()
+            val targetUrl = rewriteAnimeUnityImageHost(origReq.url, activeAnimeUnityDomain)
+            val builder = origReq.newBuilder().url(targetUrl)
+            if (origReq.header("User-Agent") == null) {
+                builder.header("User-Agent", AnimeUnityClient.USER_AGENT)
             }
+            val preparedReq = builder.build()
+            val response = chain.proceed(preparedReq)
+            if ((response.code == 400 || response.code == 403) &&
+                REWRITABLE_IMAGE_HOST_REGEX.matches(preparedReq.url.host.lowercase(Locale.ROOT))
+            ) {
+                val fallbackDomain = activeAnimeUnityDomain
+                    .takeIf { rewriteAnimeUnityImageHost(preparedReq.url, it).host != preparedReq.url.host }
+                    ?: DEFAULT_ANIME_UNITY_DOMAIN
+                val retryUrl = rewriteAnimeUnityImageHost(preparedReq.url, fallbackDomain)
+                if (retryUrl.host != preparedReq.url.host) {
+                    response.close()
+                    return@addInterceptor chain.proceed(preparedReq.newBuilder().url(retryUrl).build())
+                }
+            }
+            response
         }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)

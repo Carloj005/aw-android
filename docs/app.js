@@ -1,12 +1,12 @@
 (() => {
   const REPO = "Carloj005/aw-android";
   const FALLBACK_RELEASE = {
-    tag_name: "v1.8.0",
-    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.8.0/AW-Anime-v1.8.0.apk",
-    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.8.0/AW-Anime-v1.8.0.apk.sha256",
+    tag_name: "v1.8.1",
+    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.8.1/AW-Anime-v1.8.1.apk",
+    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.8.1/AW-Anime-v1.8.1.apk.sha256",
     size_mb: "4.6 MB",
     date: "Ultima release",
-    notes: "Interfaccia Material 3 completamente riordinata (Libreria/Profilo separati, Impostazioni in 4 categorie, filtri ricerca a comparsa, download per serie), fix avatar galleria, import Suite TV preciso con pulizia doppioni e hardening sicurezza/sync.",
+    notes: "Fix caricamento sfondi banner e copertine con dominio CDN aggiornato automaticamente, finestra personalizzazione profilo bloccata contro chiusure accidentali allo scorrimento e anteprima sfondo live.",
   };
 
   // 1. Theme toggle (Dark / Light Material You)

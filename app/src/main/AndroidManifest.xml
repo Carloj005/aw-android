@@ -45,6 +45,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" />
                 <data android:scheme="http" />
+                <data android:host="animeunity.cv" />
+                <data android:host="www.animeunity.cv" />
                 <data android:host="animeunity.cx" />
                 <data android:host="www.animeunity.cx" />
                 <data android:host="animeunity.so" />
