@@ -30,6 +30,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 class DownloadRepository(
@@ -243,8 +244,22 @@ class DownloadRepository(
                 try {
                     call.execute().use { resp ->
                         if (resp.code == 416 && resumeBytes > 0L) {
-                            finalizeCompletedFile(tempFile, targetFile, initial)
-                            return@withPermit
+                            val contentRangeTotal = resp.header("Content-Range")
+                                ?.substringAfter('/', "")
+                                ?.trim()
+                                ?.toLongOrNull()
+                            val sizeMatchesRemote = when {
+                                contentRangeTotal != null && contentRangeTotal > 0L -> resumeBytes == contentRangeTotal
+                                initial.totalBytes > 0L -> resumeBytes == initial.totalBytes
+                                else -> false
+                            }
+                            if (sizeMatchesRemote) {
+                                finalizeCompletedFile(tempFile, targetFile, initial)
+                                return@withPermit
+                            } else {
+                                tempFile.delete()
+                                throw IOException("File parziale non allineato al server (HTTP 416): riprova il download")
+                            }
                         }
                         if (!resp.isSuccessful) {
                             throw IllegalStateException("Errore server download HTTP ${resp.code}")
@@ -285,6 +300,9 @@ class DownloadRepository(
 
                         if (!currentCoroutineContext().isActive) {
                             throw CancellationException("Download annullato")
+                        }
+                        if (totalBytes > 0L && downloaded < totalBytes) {
+                            throw IOException("Download interrotto prematuramente ($downloaded / $totalBytes byte)")
                         }
                         finalizeCompletedFile(tempFile, targetFile, initial)
                     }

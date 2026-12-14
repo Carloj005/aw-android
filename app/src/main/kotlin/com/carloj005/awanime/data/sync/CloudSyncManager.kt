@@ -327,11 +327,13 @@ class CloudSyncManager(
 
     fun signOut() {
         auth?.signOut()
+        syncMetaRepo.replace(LocalSyncMetadata())
         _state.update {
             it.copy(
                 user = null,
                 isAuthenticating = false,
                 isSyncing = false,
+                lastSyncedAtMs = 0L,
                 lastSyncSummary = null,
                 errorMessage = null,
             )
@@ -383,9 +385,17 @@ class CloudSyncManager(
         return syncMutex.withLock {
             _state.update { it.copy(isSyncing = true, errorMessage = null) }
             runCatchingCancellable {
+                // Verify recent authentication BEFORE wiping Firestore so cloud data isn't destroyed on re-auth error
+                currentUser.reload().await()
+                val lastSignInMs = currentUser.metadata?.lastSignInTimestamp ?: 0L
+                if (lastSignInMs > 0L && System.currentTimeMillis() - lastSignInMs > 4 * 60_000L) {
+                    throw IllegalStateException(
+                        "Per sicurezza Firebase richiede un accesso effettuato negli ultimi 5 minuti: esci, accedi di nuovo e riprova."
+                    )
+                }
                 deleteUserCloudDocuments(db, currentUser.uid)
                 currentUser.delete().await()
-                syncMetaRepo.clearRemoteWatermark()
+                syncMetaRepo.replace(LocalSyncMetadata())
                 syncMetaRepo.flush()
                 _state.update {
                     it.copy(
@@ -425,37 +435,44 @@ class CloudSyncManager(
         return syncMutex.withLock {
             _state.update { it.copy(isSyncing = true, errorMessage = if (manual) null else it.errorMessage) }
             runCatchingCancellable {
-                val localHistory = historyRepo.awaitLoaded()
-                val localFavorites = favoritesRepo.awaitLoaded()
-                val localNotifs = trackedRepo.awaitLoaded()
-                val localSettings = settingsRepo.awaitLoaded()
-                val localProfile = profileRepo.awaitLoaded()
-                val rawMeta = syncMetaRepo.awaitLoaded()
-
-                val effectiveMeta = if (rawMeta.lastSyncedUid != null && rawMeta.lastSyncedUid != uid) {
-                    rawMeta.copy(lastRemoteUpdatedAtMs = 0L)
-                } else {
-                    rawMeta
-                }
-
-                // 1. Pull remote snapshot from Firestore
+                // 1. Pull remote snapshot from Firestore FIRST (eliminates network-duration TOCTOU overwrite of local edits)
                 val userDocRef = db.collection("users").document(uid)
                 val userSnapshot = userDocRef.get(Source.SERVER).await()
                 var existingChunkCount = 0
                 val remotePayload: CloudSyncPayload? = if (userSnapshot.exists()) {
+                    val remoteSchema = (userSnapshot.getLong("schemaVersion") ?: 1L).toInt()
+                    if (remoteSchema > CLOUD_SYNC_SCHEMA_VERSION) {
+                        throw IllegalStateException(
+                            "Il backup cloud usa un formato più recente (v$remoteSchema): aggiorna AW Anime prima di sincronizzare."
+                        )
+                    }
                     val inlineJson = userSnapshot.getString("inlinePayloadJson").orEmpty()
                     existingChunkCount = (userSnapshot.getLong("chunkCount") ?: 0L).toInt().coerceIn(0, CLOUD_MAX_CHUNKS)
                     if (inlineJson.isNotBlank()) {
                         val chunkJsons = if (existingChunkCount > 0) {
                             val chunkSnaps = userDocRef.collection("chunks").get(Source.SERVER).await()
-                            chunkSnaps.documents
-                                .sortedBy { it.getLong("chunkIndex") ?: Long.MAX_VALUE }
-                                .mapNotNull { it.getString("payloadJson") }
+                            val chunksByIdx = LinkedHashMap<Int, String>()
+                            for (doc in chunkSnaps.documents) {
+                                val idx = doc.getLong("chunkIndex")?.toInt() ?: continue
+                                if (idx in 0 until existingChunkCount) {
+                                    val payload = doc.getString("payloadJson")
+                                    if (!payload.isNullOrBlank()) {
+                                        chunksByIdx[idx] = payload
+                                    }
+                                }
+                            }
+                            if (chunksByIdx.size < existingChunkCount) {
+                                throw IllegalStateException(
+                                    "Backup cloud incompleto (${chunksByIdx.size}/$existingChunkCount blocchi): sincronizzazione annullata per sicurezza."
+                                )
+                            }
+                            (0 until existingChunkCount).mapNotNull { chunksByIdx[it] }
                         } else {
                             emptyList()
                         }
+                        // Never swallow decode errors into null (would look like empty cloud and overwrite remote backup!)
                         withContext(Dispatchers.Default) {
-                            runCatching { CloudChunkCodec.decode(inlineJson, chunkJsons) }.getOrNull()
+                            CloudChunkCodec.decode(inlineJson, chunkJsons)
                         }
                     } else {
                         null
@@ -464,7 +481,21 @@ class CloudSyncManager(
                     null
                 }
 
-                // 2. Deterministic lossless merge
+                // 2. Read freshest local state right after network pull & isolate cross-account metadata
+                val localHistory = historyRepo.awaitLoaded()
+                val localFavorites = favoritesRepo.awaitLoaded()
+                val localNotifs = trackedRepo.awaitLoaded()
+                val localSettings = settingsRepo.awaitLoaded()
+                val localProfile = profileRepo.awaitLoaded()
+                val rawMeta = syncMetaRepo.awaitLoaded()
+
+                val effectiveMeta = if (rawMeta.lastSyncedUid != null && rawMeta.lastSyncedUid != uid) {
+                    LocalSyncMetadata()
+                } else {
+                    rawMeta
+                }
+
+                // 3. Deterministic lossless merge
                 val nowMs = System.currentTimeMillis()
                 val merged = withContext(Dispatchers.Default) {
                     CloudSyncMerger.merge(
@@ -479,26 +510,7 @@ class CloudSyncManager(
                     )
                 }
 
-                // 3. Apply merged result locally atomically
-                historyRepo.replaceAll(merged.history)
-                favoritesRepo.replaceAll(merged.favorites)
-                trackedRepo.replace(merged.notifPrefs)
-                settingsRepo.replace(merged.settings)
-                profileRepo.replace(merged.profile)
-                val finalMeta = merged.metadata.copy(
-                    lastSyncedUid = uid,
-                    lastSyncedAtMs = nowMs,
-                    lastRemoteUpdatedAtMs = if (merged.shouldPushToCloud) nowMs else (remotePayload?.updatedAtMs ?: nowMs),
-                )
-                syncMetaRepo.replace(finalMeta)
-                historyRepo.flush()
-                favoritesRepo.flush()
-                trackedRepo.flush()
-                settingsRepo.flush()
-                profileRepo.flush()
-                syncMetaRepo.flush()
-
-                // 4. Push merged snapshot only if needed (or on first upload / remote diff)
+                // 4. Push merged snapshot BEFORE advancing local watermark so failed pushes retry cleanly
                 if (merged.shouldPushToCloud) {
                     val encoded = withContext(Dispatchers.Default) {
                         CloudChunkCodec.encode(merged.payloadToPush)
@@ -535,6 +547,25 @@ class CloudSyncManager(
                     }
                     batch.commit().await()
                 }
+
+                // 5. Apply merged result locally & advance watermark after successful cloud commit
+                historyRepo.replaceAll(merged.history)
+                favoritesRepo.replaceAll(merged.favorites)
+                trackedRepo.replace(merged.notifPrefs)
+                settingsRepo.replace(merged.settings)
+                profileRepo.replace(merged.profile)
+                val finalMeta = merged.metadata.copy(
+                    lastSyncedUid = uid,
+                    lastSyncedAtMs = nowMs,
+                    lastRemoteUpdatedAtMs = if (merged.shouldPushToCloud) nowMs else (remotePayload?.updatedAtMs ?: nowMs),
+                )
+                syncMetaRepo.replace(finalMeta)
+                historyRepo.flush()
+                favoritesRepo.flush()
+                trackedRepo.flush()
+                settingsRepo.flush()
+                profileRepo.flush()
+                syncMetaRepo.flush()
 
                 val summary = "Sincronizzati ${merged.history.size} anime e ${merged.favorites.size} preferiti"
                 _state.update {

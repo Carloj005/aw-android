@@ -611,7 +611,6 @@ private fun PlayerTopBar(
     onLockScreen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cs = MaterialTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -631,28 +630,19 @@ private fun PlayerTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Episodio $episodeNumber",
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 12.sp,
-                )
-                BadgePill(
-                    text = qualityBadge,
-                    backgroundColor = if (qualityBadge == "OFFLINE") BadgeGreen else cs.primary,
-                    contentColor = if (qualityBadge == "OFFLINE") Color.White else cs.onPrimary,
-                )
-                if (hasSmartSkip) {
-                    BadgePill(
-                        text = "SMART SKIP",
-                        backgroundColor = Color.White.copy(alpha = 0.18f),
-                        contentColor = Color.White,
-                    )
-                }
-            }
+            val subMeta = buildList {
+                add("Episodio $episodeNumber")
+                if (qualityBadge.isNotBlank()) add(qualityBadge)
+                if (hasSmartSkip) add("Smart Skip")
+            }.joinToString(" • ")
+            Text(
+                text = subMeta,
+                color = if (qualityBadge == "OFFLINE") BadgeGreen else Color.White.copy(alpha = 0.80f),
+                fontSize = 12.sp,
+                fontWeight = if (qualityBadge == "OFFLINE") FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         if (hasMultipleEpisodes) {

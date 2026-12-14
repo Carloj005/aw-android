@@ -42,9 +42,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -137,7 +137,7 @@ private enum class BottomTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
     CALENDAR("Uscite", Icons.Rounded.CalendarMonth),
     SEARCH("Cerca", Icons.Rounded.Search),
-    LIBRARY("Profilo", Icons.Rounded.AccountCircle),
+    LIBRARY("Libreria", Icons.Rounded.CollectionsBookmark),
     DOWNLOADS("Download", Icons.Rounded.Download),
 }
 
@@ -185,7 +185,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     private fun buildPipPendingIntent(action: String, requestCode: Int): PendingIntent {
         val intent = Intent(action).setPackage(packageName)
         return PendingIntent.getBroadcast(
@@ -196,7 +195,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     private fun buildPipParams(isPlaying: Boolean, autoEnter: Boolean): PictureInPictureParams {
         val rewindAction = RemoteAction(
             AndroidIcon.createWithResource(this, R.drawable.ic_pip_replay10),
@@ -231,24 +229,20 @@ class MainActivity : ComponentActivity() {
     }
 
     fun enterPipIfSupported() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
-                enterPictureInPictureMode(
-                    buildPipParams(isPlaying = playerCurrentlyPlaying, autoEnter = shouldAutoEnterPip)
-                )
-            }
+        runCatching {
+            enterPictureInPictureMode(
+                buildPipParams(isPlaying = playerCurrentlyPlaying, autoEnter = shouldAutoEnterPip)
+            )
         }
     }
 
     fun updatePipState(canAutoEnter: Boolean, isPlaying: Boolean) {
         shouldAutoEnterPip = canAutoEnter
         playerCurrentlyPlaying = isPlaying
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
-                setPictureInPictureParams(
-                    buildPipParams(isPlaying = isPlaying, autoEnter = canAutoEnter)
-                )
-            }
+        runCatching {
+            setPictureInPictureParams(
+                buildPipParams(isPlaying = isPlaying, autoEnter = canAutoEnter)
+            )
         }
     }
 
@@ -376,6 +370,7 @@ private fun AwAnimeRoot(
 ) {
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
+    var librarySubTab by rememberSaveable { mutableIntStateOf(0) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var libraryStatusFilterName by rememberSaveable { mutableStateOf(TrackerStatus.WATCHING.name) }
     var libraryFavoritesOnly by rememberSaveable { mutableStateOf(false) }
@@ -727,7 +722,16 @@ private fun AwAnimeRoot(
                     hasUpdateAvailable = updateState.availableUpdate != null,
                     userProfile = userProfile,
                     cloudPhotoUrl = cloudAccountState.user?.photoUrl,
-                    onOpenProfile = { selectedTab = BottomTab.LIBRARY },
+                    onOpenProfile = {
+                        librarySubTab = 1
+                        selectedTab = BottomTab.LIBRARY
+                    },
+                    onOpenFavoritesLibrary = {
+                        librarySubTab = 0
+                        libraryFavoritesOnly = true
+                        libraryStatusFilterName = ""
+                        selectedTab = BottomTab.LIBRARY
+                    },
                     onSelectFilter = { vm.loadHome(it) },
                     onRefresh = { vm.loadHome(homeState.selectedFilter, forceRefresh = true) },
                     onPickRandomAnime = { vm.pickRandomAnime() },
@@ -747,13 +751,11 @@ private fun AwAnimeRoot(
                     userFranchiseProfiles = userFranchiseProfiles,
                     allKnownAnimeIds = allKnownAnimeIds,
                     notifPrefs = notifPrefs,
-                    discoveredSequels = discoveredSequels,
                     onEnsureLoaded = { vm.ensureCalendarLoaded() },
                     onRefresh = { vm.loadCalendar(forceRefresh = true) },
                     onSelectDay = { vm.selectCalendarDay(it) },
                     onSelectFilter = { vm.setCalendarFilter(it) },
                     onToggleNotification = { vm.toggleAnimeNotification(it) },
-                    onDismissSequel = { vm.dismissDiscoveredSequel(it) },
                     onAnimeClick = { vm.openAnimeDetail(it) },
                     onQuickWatch = { vm.quickWatchAnime(it) },
                 )
@@ -805,6 +807,8 @@ private fun AwAnimeRoot(
                         onToggleFavorite = { vm.toggleFavorite(it) },
                         onToggleNotification = { vm.toggleAnimeNotification(it) },
                         onRemoveFromTracker = { vm.removeFromTracker(it) },
+                        selectedSubTab = librarySubTab,
+                        onSelectSubTab = { librarySubTab = it },
                         userProfile = userProfile,
                         hasUpdateAvailable = updateState.availableUpdate != null,
                         onSaveProfile = { name, handle, bio, preset, avatarUrl, bannerUrl, favChar ->

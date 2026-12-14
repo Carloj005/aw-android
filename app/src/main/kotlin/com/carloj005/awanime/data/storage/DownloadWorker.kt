@@ -35,8 +35,16 @@ class DownloadWorker(
         ensureNotificationChannel()
         repo.getEntryByKeyLoaded(key)?.let { tryPromoteForeground(it) }
 
+        var lastNotifiedPercent = -1
+        var lastNotifiedMs = 0L
         val succeeded = repo.executeScheduledDownload(key) { progressEntry ->
-            tryPromoteForeground(progressEntry)
+            val pct = (progressEntry.progressFraction * 100f).toInt().coerceIn(0, 100)
+            val now = System.currentTimeMillis()
+            if (pct != lastNotifiedPercent && now - lastNotifiedMs >= 1000L) {
+                lastNotifiedPercent = pct
+                lastNotifiedMs = now
+                tryPromoteForeground(progressEntry)
+            }
         }
         return if (succeeded) Result.success() else Result.failure()
     }
@@ -69,19 +77,17 @@ class DownloadWorker(
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Download Episodi",
-                    NotificationManager.IMPORTANCE_LOW,
-                ).apply {
-                    description = "Avanzamento download episodi offline"
-                }
-                nm.createNotificationChannel(channel)
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Download Episodi",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Avanzamento download episodi offline"
             }
+            nm.createNotificationChannel(channel)
         }
     }
 }

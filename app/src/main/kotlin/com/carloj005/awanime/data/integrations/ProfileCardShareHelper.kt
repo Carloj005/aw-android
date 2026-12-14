@@ -3,14 +3,19 @@ package com.carloj005.awanime.data.integrations
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withClip
 import com.carloj005.awanime.data.model.ProfileExtendedStats
 import com.carloj005.awanime.data.model.TrackerStats
 import com.carloj005.awanime.data.model.UserProfile
@@ -62,8 +67,9 @@ object ProfileCardShareHelper {
     ): File {
         val width = 1080
         val height = 1350
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+        val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
 
         val accentPrimary = (profile.avatarPreset.primaryHex or 0xFF000000L).toInt()
         val accentDark = (profile.avatarPreset.secondaryHex or 0xFF000000L).toInt()
@@ -99,14 +105,38 @@ object ProfileCardShareHelper {
         val avatarFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentDark }
         canvas.drawCircle(avatarCx, avatarCy, 60f, avatarFillPaint)
 
-        val displayName = profile.displayName.ifBlank { "Otaku AW Anime" }
-        val symbolPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 48f
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val localAvatarFile = profile.avatarUrl
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.startsWith("http", ignoreCase = true) && !it.startsWith("content://", ignoreCase = true) }
+            ?.substringBefore('?')
+            ?.let(::File)
+            ?.takeIf { it.exists() && it.isFile }
+        val customAvatarBmp = localAvatarFile?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
+        if (customAvatarBmp != null) {
+            try {
+                val clipPath = Path().apply { addCircle(avatarCx, avatarCy, 60f, Path.Direction.CW) }
+                val destRect = RectF(avatarCx - 60f, avatarCy - 60f, avatarCx + 60f, avatarCy + 60f)
+                val side = minOf(customAvatarBmp.width, customAvatarBmp.height)
+                val srcLeft = (customAvatarBmp.width - side) / 2
+                val srcTop = (customAvatarBmp.height - side) / 2
+                val srcRect = Rect(srcLeft, srcTop, srcLeft + side, srcTop + side)
+                canvas.withClip(clipPath) {
+                    drawBitmap(customAvatarBmp, srcRect, destRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                }
+            } finally {
+                customAvatarBmp.recycle()
+            }
+        } else {
+            val symbolPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 48f
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText(profile.avatarPreset.symbol, avatarCx, avatarCy + 17f, symbolPaint)
         }
-        canvas.drawText(profile.avatarPreset.symbol, avatarCx, avatarCy + 17f, symbolPaint)
+
+        val displayName = profile.displayName.ifBlank { "Otaku AW Anime" }
 
         // Name, @username, bio
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -252,8 +282,10 @@ object ProfileCardShareHelper {
         FileOutputStream(outFile).use { fos ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
         }
-        bitmap.recycle()
         return outFile
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun ellipsize(raw: String, maxChars: Int): String {

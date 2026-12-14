@@ -424,6 +424,7 @@ object CloudChunkCodec {
     val json: Json = Json {
         encodeDefaults = false
         ignoreUnknownKeys = true
+        coerceInputValues = true
         explicitNulls = false
     }
 
@@ -447,10 +448,15 @@ object CloudChunkCodec {
         val encodedChunks = ArrayList<String>()
         val currentBatch = ArrayList<CompactCloudHistoryEntry>()
         var approxBatchBytes = 32
+        var encodedEntryCount = 0
 
         fun flushBatch() {
             if (currentBatch.isEmpty()) return
-            if (encodedChunks.size >= CLOUD_MAX_CHUNKS) return
+            if (encodedChunks.size >= CLOUD_MAX_CHUNKS) {
+                currentBatch.clear()
+                return
+            }
+            encodedEntryCount += currentBatch.size
             encodedChunks.add(json.encodeToString(CloudHistoryChunk(currentBatch.toList())))
             currentBatch.clear()
             approxBatchBytes = 32
@@ -469,7 +475,7 @@ object CloudChunkCodec {
         return EncodedCloudSnapshot(
             inlinePayloadJson = headerJson,
             chunks = encodedChunks,
-            entryCount = payload.history.size,
+            entryCount = encodedEntryCount,
             favoritesCount = payload.favorites.size,
             updatedAtMs = payload.updatedAtMs,
         )
@@ -679,37 +685,29 @@ object CloudSyncMerger {
             mergedPortableUpdatedAt = maxOf(localMeta.portablePrefsUpdatedAtMs, remotePortable?.updatedAtMs ?: 0L)
         }
 
-        // 6. Merge UserProfile cleanly (Local -> Cloud upgrade preserves local customizations!)
+        // 6. Merge UserProfile cleanly (authoritative LWW propagates intentional clears across devices)
         val remoteProf = remotePayload?.userProfile
         val localLocalFileAvatar = localProfile.avatarUrl?.takeIf { !it.startsWith("https://", ignoreCase = true) }
         val mergedProfile = when {
             remoteProf == null -> localProfile
-            remoteProf.updatedAtMs > localProfile.updatedAtMs -> {
+            localProfile.updatedAtMs == 0L && remoteProf.updatedAtMs > 0L -> {
                 remoteProf.toUserProfile(
-                    localAvatarFallback = localLocalFileAvatar,
+                    localAvatarFallback = null,
                     hasCompletedOnboarding = true,
                 ).let { merged ->
                     merged.copy(
                         displayName = merged.displayName.ifBlank { localProfile.displayName },
-                        username = merged.username.ifBlank { localProfile.username },
-                        bio = merged.bio.ifBlank { localProfile.bio },
-                        bannerUrl = merged.bannerUrl ?: localProfile.bannerUrl,
-                        showcaseAnimeKeys = merged.showcaseAnimeKeys.ifEmpty { localProfile.showcaseAnimeKeys },
-                        favoriteCharacter = merged.favoriteCharacter ?: localProfile.favoriteCharacter,
                     )
                 }
             }
-            localProfile.updatedAtMs > remoteProf.updatedAtMs -> {
-                localProfile.copy(
+            remoteProf.updatedAtMs > localProfile.updatedAtMs -> {
+                remoteProf.toUserProfile(
+                    localAvatarFallback = localLocalFileAvatar,
                     hasCompletedOnboarding = true,
-                    displayName = localProfile.displayName.ifBlank { remoteProf.displayName },
-                    username = localProfile.username.ifBlank { remoteProf.username },
-                    bio = localProfile.bio.ifBlank { remoteProf.bio },
-                    avatarUrl = localProfile.avatarUrl ?: remoteProf.avatarUrl,
-                    bannerUrl = localProfile.bannerUrl ?: remoteProf.bannerUrl,
-                    showcaseAnimeKeys = localProfile.showcaseAnimeKeys.ifEmpty { remoteProf.showcaseAnimeKeys },
-                    favoriteCharacter = localProfile.favoriteCharacter ?: remoteProf.favoriteCharacter,
                 )
+            }
+            localProfile.updatedAtMs > remoteProf.updatedAtMs -> {
+                localProfile.copy(hasCompletedOnboarding = true)
             }
             else -> localProfile.copy(
                 hasCompletedOnboarding = true,

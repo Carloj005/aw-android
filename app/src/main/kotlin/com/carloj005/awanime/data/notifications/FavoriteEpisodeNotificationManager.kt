@@ -327,19 +327,17 @@ class FavoriteEpisodeNotificationManager(
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Nuovi episodi & Stagioni",
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply {
-                    description = "Avvisi per nuovi episodi e nuove stagioni degli anime seguiti"
-                }
-                nm.createNotificationChannel(channel)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Nuovi episodi & Stagioni",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Avvisi per nuovi episodi e nuove stagioni degli anime seguiti"
             }
+            nm.createNotificationChannel(channel)
         }
     }
 

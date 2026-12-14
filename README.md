@@ -4,6 +4,17 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.8.0 — Redesign UI Completo, Fix Discrepanze Suite TV & Audit Sicurezza/Bug
+- **Interfaccia Riordinata e Pulita (Material You 3)**:
+  - Scala tipografica completa (`ui/theme/Type.kt`), 4ª tab ripristinata come **Libreria** con top-bar compatta e `PrimaryTabRow` a 2 sezioni (`Libreria (N)` | `Profilo & Stats`) così gli anime sono subito visibili sopra la piega.
+  - **Home**, **Scheda Anime**, **Calendario** (selettore settimanale a 7 tile), **Ricerca** (barra unica + `SearchFiltersBottomSheet` + griglia generi 2 colonne), **Download Offline** (raggruppati per serie con filtri), **Impostazioni** (4 gruppi categorizzati + `SuiteTvSettingsBottomSheet` + `AccountManageBottomSheet` + `SecurityInfoDialog`), **Onboarding** e **PlayerTopBar** snelliti eliminando card e badge ridondanti.
+- **Motore Discrepanze Suite TV & Auto-Riparazione Libreria**:
+  - `HistoryRepository.healLibraryDiscrepancies()` (eseguito all'avvio e dopo import Suite TV con registrazione tombstone cloud): unifica automaticamente i doppioni sintetici `SUB`+`ITA` dello stesso anime, corregge gli episodi extra da recap `.5` (es. `13/12`) e aggiorna le voci `PLAN_TO_WATCH` a 0 episodi quando arrivano episodi visti.
+  - Importazione Suite TV potenziata: promozione automatica degli episodi sequenziali in `season == 0` (*Call of the Night*), spillover su stagioni multi-cour o parti senza ID ARM (*Komi*, *Baki-dou*, *JoJo Stone Ocean Part 3*), filtro anti-collisione TMDB TV-vs-Movie (`filterMovieArmMappings`), pre-filtro franchise per i film anime classici pre-2018 e mantenimento stato `COMPLETED` sulle stagioni precedenti concluse.
+- **Audit Bug, Concorrenza, Cloud Sync & Sicurezza**:
+  - Fix caricamento avatar custom da galleria (`File` diretto in Coil + file timestampato atomico + orientamento EXIF + inclusione in `ProfileCardShareHelper` e `backup_rules.xml`), isolamento completo di `LocalSyncMetadata` al cambio account/logout, guardie anti-corruzione schema/chunk in `CloudSyncManager`, propagazione LWW delle cancellazioni intenzionali su `UserProfile` e controllo login recente prima di eliminare dati/account.
+  - Enforcement HTTPS sui redirect HTTP (`HttpClients`), blocco anti-SSRF 6to4 IPv6 (`DohDns`), DoH + fallback API 28 firme in `AppUpdater`, controllo HTTP 416/EOF in `DownloadRepository`, throttle notifiche download in `DownloadWorker` e fix race `JsonFileStore.flush()`.
+
 ## Novità v1.7.0 — Google Sign-In, Benvenuto Iniziale, Hub Profilo Personalizzabile & Bugfix Suite TV
 - **Fix Google Sign-In Release & Schermata di Benvenuto (`OnboardingScreen`)**:
   - Iniezione build-time di `BuildConfig.GOOGLE_WEB_CLIENT_ID` da `app/google-services.json` + regola `res/raw/keep.xml` (`tools:keep`) per impedire a `isShrinkResources = true` di rimuovere `@string/default_web_client_id`, più pulsante **"Continua con Google"** dentro `EmailAuthDialog` e unwrap sicuro `Activity` per `CredentialManager`.

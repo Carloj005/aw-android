@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import android.widget.Toast
 import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.TrackerStatus
@@ -71,6 +71,7 @@ data class ArmSeasonMapping(
     val malId: Int? = null,
     val tvdbSeason: Int? = null,
     val tmdbId: Int? = null,
+    val tmdbSeason: Int? = null,
     val media: String? = null,
     val animePlanetSlug: String? = null,
 )
@@ -205,6 +206,25 @@ object SuiteTvIntegration {
         return cleaned.replace(Regex("""\s+"""), " ").trim()
     }
 
+    /**
+     * Cleans a Suite TV movie title while preserving subtitles (`Lupin III - Il castello di Cagliostro`,
+     * `Neon Genesis Evangelion: The End of Evangelion`, `My Hero Academia: The Movie - Two Heroes`).
+     */
+    fun cleanMovieTitleForSuiteTv(rawTitle: String): String {
+        return SearchUtils.stripDubTags(rawTitle.replace('×', 'x'))
+            .replace(Regex("""\((?:SUB|SUB\s*ITA|DUB|UNCENSORED|CENSURATO|CR)\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\(\d{4}\)\s*$"""), "")
+            .replace(Regex("""\s*(?:[-–—:]\s*)?(?:Il\s+film|The\s+Movie)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    fun filterMovieArmMappings(mappings: List<ArmSeasonMapping>): List<ArmSeasonMapping> =
+        mappings.filterNot { m ->
+            val isTvMedia = m.media.equals("TV", ignoreCase = true) || m.media.equals("ONA", ignoreCase = true)
+            isTvMedia && (m.tmdbSeason != null || (m.tvdbSeason != null && m.tvdbSeason > 0))
+        }
+
     fun slugToSearchQuery(slug: String): String {
         val words = slug
             .trim()
@@ -336,12 +356,14 @@ object SuiteTvIntegration {
     ): ArmLookupResult = withContext(Dispatchers.IO) {
         if (tmdbId <= 0) return@withContext ArmLookupResult(emptyList(), confirmedNotAnime = false)
         armByTmdbCache[tmdbId]?.let { cached ->
-            return@withContext ArmLookupResult(cached, confirmedNotAnime = cached.isEmpty())
+            // ARM TMDB movie coverage omits many pre-2018 anime films, so empty list does NOT prove non-anime
+            return@withContext ArmLookupResult(cached, confirmedNotAnime = false)
         }
         val parsed = fetchArmReverseListWithRetry(httpClient, "$ARM_API_V2_BASE/themoviedb?id=$tmdbId")
         if (parsed != null) {
-            armByTmdbCache[tmdbId] = parsed
-            ArmLookupResult(parsed, confirmedNotAnime = parsed.isEmpty())
+            val movieFiltered = filterMovieArmMappings(parsed)
+            armByTmdbCache[tmdbId] = movieFiltered
+            ArmLookupResult(movieFiltered, confirmedNotAnime = false)
         } else {
             ArmLookupResult(emptyList(), confirmedNotAnime = false)
         }
@@ -384,6 +406,7 @@ object SuiteTvIntegration {
                         malId = mal,
                         tvdbSeason = obj.intField("thetvdb-season"),
                         tmdbId = obj.intField("themoviedb")?.takeIf { it > 0 },
+                        tmdbSeason = obj.intField("themoviedb-season") ?: obj.intField("themoviedb_season"),
                         media = obj.strField("media"),
                         animePlanetSlug = obj.strField("anime-planet"),
                     )
@@ -471,7 +494,7 @@ object SuiteTvIntegration {
 
         if (isSuiteTvInstalled(context)) {
             if (directSeriesUrl != null) {
-                val directAppIntent = Intent(Intent.ACTION_VIEW, Uri.parse(directSeriesUrl)).apply {
+                val directAppIntent = Intent(Intent.ACTION_VIEW, directSeriesUrl.toUri()).apply {
                     setPackage(SUITE_TV_PACKAGE)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -506,7 +529,7 @@ object SuiteTvIntegration {
         }
 
         val webUrl = directSeriesUrl ?: fallbackSearchUrl
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+        val webIntent = Intent(Intent.ACTION_VIEW, webUrl.toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
@@ -523,7 +546,7 @@ object SuiteTvIntegration {
                 return true
             }
         }
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(SUITE_TV_HOME_URL)).apply {
+        val webIntent = Intent(Intent.ACTION_VIEW, SUITE_TV_HOME_URL.toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
@@ -541,8 +564,8 @@ object SuiteTvIntegration {
         favorites: List<AnimeItem>,
         resolvedTargetsByKey: Map<String, ResolvedSuiteTvTarget>,
         userProfile: UserProfile? = null,
-        appVersion: String = "1.7.0",
-        appBuild: Int = 19,
+        appVersion: String = "1.8.0",
+        appBuild: Int = 20,
     ): SuiteTvZipExportResult {
         val favoriteKeys = favorites.map { it.uniqueKey }.toSet()
 
@@ -1061,24 +1084,36 @@ object SuiteTvIntegration {
 
             val watchedArr = obj["watched"] as? JsonArray
             val bySeason = LinkedHashMap<Int, LinkedHashMap<Int, Long>>()
+            val seasonZeroMap = LinkedHashMap<Int, Long>()
             val epRatings = mutableListOf<Int>()
 
             if (watchedArr != null) {
                 for (wEl in watchedArr) {
                     val wObj = wEl as? JsonObject ?: continue
                     val season = wObj.intField("season") ?: 1
-                    if (season <= 0) continue // skip Season 0 specials
                     val epNum = wObj.intField("number") ?: continue
                     if (epNum <= 0) continue
                     val watchedAtMs = wObj.longField("watchedAt")?.takeIf { it > 0L } ?: now
                     wObj.intField("rewatchCount")?.let { if (it > maxRewatchCount) maxRewatchCount = it }
                     normalizeImportedRating(wObj.doubleField("rating"))?.let { epRatings.add(it) }
+                    if (season <= 0) {
+                        val prev0 = seasonZeroMap[epNum]
+                        if (prev0 == null || watchedAtMs > prev0) {
+                            seasonZeroMap[epNum] = watchedAtMs
+                        }
+                        continue
+                    }
                     val seasonMap = bySeason.getOrPut(season) { linkedMapOf() }
                     val prev = seasonMap[epNum]
                     if (prev == null || watchedAtMs > prev) {
                         seasonMap[epNum] = watchedAtMs
                     }
                 }
+            }
+
+            // Suite TV sometimes stores all absolute mainline episodes under season=0 (e.g. Call of the Night 1..22)
+            if (bySeason.isEmpty() && seasonZeroMap.size >= 4) {
+                bySeason[1] = seasonZeroMap
             }
 
             val resolvedRating = topRating

@@ -29,11 +29,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
@@ -46,7 +49,12 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -60,12 +68,15 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -93,6 +104,7 @@ import com.carloj005.awanime.data.integrations.SuiteTvIntegration
 import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.AvatarPreset
 import com.carloj005.awanime.data.model.FavoriteCharacterInfo
+import com.carloj005.awanime.data.model.ProfileExtendedStats
 import com.carloj005.awanime.data.model.TrackedNotificationPrefs
 import com.carloj005.awanime.data.model.TrackerItem
 import com.carloj005.awanime.data.model.TrackerSortOrder
@@ -103,12 +115,12 @@ import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.buildTrackerItems
 import com.carloj005.awanime.data.model.computeProfileExtendedStats
 import com.carloj005.awanime.data.model.computeTrackerStats
-import com.carloj005.awanime.data.model.formatTimeMs
 import com.carloj005.awanime.data.network.SearchUtils
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
 import com.carloj005.awanime.data.sync.CloudAccountUiState
 import com.carloj005.awanime.ui.components.BadgePill
 import com.carloj005.awanime.ui.components.LibraryCloudSyncQuickSheet
+import com.carloj005.awanime.ui.components.ProfileAvatarView
 import com.carloj005.awanime.ui.components.ProfileDnaAndBadgesCard
 import com.carloj005.awanime.ui.components.ProfileEditBottomSheet
 import com.carloj005.awanime.ui.components.ProfileHeroHeaderCard
@@ -116,7 +128,6 @@ import com.carloj005.awanime.ui.components.ProfileShowcaseRow
 import com.carloj005.awanime.ui.components.ShowcasePickerBottomSheet
 import com.carloj005.awanime.ui.theme.BadgeGreen
 import com.carloj005.awanime.ui.theme.BadgeItaCoral
-import com.carloj005.awanime.ui.theme.BadgeSubBlue
 import com.carloj005.awanime.ui.theme.StarAmber
 import java.util.Locale
 
@@ -126,7 +137,7 @@ private data class FranchiseTrackerGroup(
     val seasons: List<TrackerItem>,
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     history: List<WatchHistoryEntry>,
@@ -152,12 +163,15 @@ fun HistoryScreen(
     onToggleFavorite: (AnimeItem) -> Unit,
     onToggleNotification: (AnimeItem) -> Unit,
     onRemoveFromTracker: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    selectedSubTab: Int = 0,
+    onSelectSubTab: (Int) -> Unit = {},
     userProfile: UserProfile = UserProfile(),
     hasUpdateAvailable: Boolean = false,
     onSaveProfile: (String, String, String, AvatarPreset, String?, String?, FavoriteCharacterInfo?) -> Unit = { _, _, _, _, _, _, _ -> },
     onPickGalleryAvatar: (Uri, (String?) -> Unit) -> Unit = { _, cb -> cb(null) },
     onSaveShowcaseKeys: (List<String>) -> Unit = {},
-    onShareProfileCard: (TrackerStats, com.carloj005.awanime.data.model.ProfileExtendedStats) -> Unit = { _, _ -> },
+    onShareProfileCard: (TrackerStats, ProfileExtendedStats) -> Unit = { _, _ -> },
     cloudState: CloudAccountUiState = CloudAccountUiState(),
     onSignInGoogle: () -> Unit = {},
     onSignInEmail: (String, String) -> Unit = { _, _ -> },
@@ -166,7 +180,6 @@ fun HistoryScreen(
     onSyncCloudNow: () -> Unit = {},
     onOpenAccountSettings: () -> Unit = {},
     onClearCloudError: () -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -174,12 +187,11 @@ fun HistoryScreen(
     val isSearching = trimmedQuery.isNotEmpty()
 
     var editingItem by remember { mutableStateOf<TrackerItem?>(null) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var viewMenuExpanded by remember { mutableStateOf(false) }
     var expandedFranchises by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCloudSyncSheet by remember { mutableStateOf(false) }
     var showProfileEditSheet by remember { mutableStateOf(false) }
     var showShowcasePicker by remember { mutableStateOf(false) }
-    var statsDnaExpanded by remember { mutableStateOf(false) }
 
     val allTrackerItems = remember(history, favorites) {
         buildTrackerItems(history = history, favorites = favorites)
@@ -196,9 +208,6 @@ fun HistoryScreen(
             rawQuery = trimmedQuery,
             extraTextSelector = { "${it.entry.personalNote} ${it.status.label}" },
         ) { it.anime }
-    }
-    val favoriteMatchCount = remember(searchFilteredItems) {
-        searchFilteredItems.count { it.isFavorite }
     }
     val baseFilteredItems = remember(searchFilteredItems, favoritesOnly) {
         if (favoritesOnly) searchFilteredItems.filter { it.isFavorite } else searchFilteredItems
@@ -259,12 +268,23 @@ fun HistoryScreen(
     }
 
     editingItem?.let { item ->
+        val isFavLive = item.uniqueKey in favoriteKeys
+        val isNotifLive = TrackedNotificationsRepository.isEnabledForAnime(
+            prefs = notifPrefs,
+            uniqueKey = item.uniqueKey,
+            favoriteKeys = favoriteKeys,
+            watchingKeys = watchingKeys,
+        )
         TrackerEditBottomSheet(
             anime = item.anime,
             currentStatus = item.status,
             currentRating = item.entry.userRating,
             currentRewatchCount = item.entry.rewatchCount,
             currentNote = item.entry.personalNote,
+            isFavorite = isFavLive,
+            isNotificationEnabled = isNotifLive,
+            onToggleFavorite = { onToggleFavorite(item.anime) },
+            onToggleNotification = { onToggleNotification(item.anime) },
             onDismiss = { editingItem = null },
             onSave = { newStatus, newRating, newRewatch, newNote ->
                 if (newStatus != item.status) {
@@ -285,500 +305,550 @@ fun HistoryScreen(
             ?: allTrackerItems.firstOrNull()?.anime?.displayBannerUrl
     }
 
-    LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    val displayName = userProfile.displayName.ifBlank {
+        cloudState.user?.displayName?.takeIf { it.isNotBlank() } ?: "Profilo Anime"
+    }
+    val subTab = selectedSubTab.coerceIn(0, 1)
+
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(cs.background),
     ) {
-        if (!isSearching) {
-            item(key = "profile_hero") {
-                ProfileHeroHeaderCard(
-                    profile = userProfile,
-                    cloudState = cloudState,
-                    hasUpdateAvailable = hasUpdateAvailable,
-                    bannerFallbackUrl = bannerFallback,
-                    totalAnimeCount = allTrackerItems.size,
-                    onEditProfile = { showProfileEditSheet = true },
-                    onOpenCloudSheet = { showCloudSyncSheet = true },
-                    onShareProfileCard = { onShareProfileCard(stats, extendedStats) },
-                    onOpenSettings = onOpenAccountSettings,
+        // Compact Profile Identity Top Bar (~64dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { showProfileEditSheet = true },
+            ) {
+                ProfileAvatarView(
+                    avatarUrl = userProfile.avatarUrl ?: cloudState.user?.photoUrl,
+                    preset = userProfile.avatarPreset,
+                    displayName = displayName,
+                    size = 40.dp,
                 )
             }
-
-            if (extendedStats.showcaseItems.isNotEmpty()) {
-                item(key = "profile_showcase") {
-                    ProfileShowcaseRow(
-                        showcaseItems = extendedStats.showcaseItems,
-                        isAutoSuggested = extendedStats.isAutoSuggestedShowcase,
-                        onEditShowcase = { showShowcasePicker = true },
-                        onOpenAnime = {
-                            keyboard?.hide()
-                            onOpenDetail(it)
-                        },
+            Spacer(Modifier.width(10.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { showCloudSyncSheet = true },
+            ) {
+                Text(
+                    text = displayName,
+                    color = cs.onBackground,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val isCloudSignedIn = cloudState.user != null
+                    Icon(
+                        imageVector = if (isCloudSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                        contentDescription = null,
+                        tint = if (isCloudSignedIn) BadgeGreen else cs.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    val subtitle = when {
+                        cloudState.isSyncing -> "Sincronizzazione..."
+                        isCloudSignedIn -> if (userProfile.username.isNotBlank()) "@${userProfile.username} • Cloud" else "Cloud attivo"
+                        userProfile.username.isNotBlank() -> "@${userProfile.username} • Locale"
+                        else -> "Profilo locale • Tocca per Cloud"
+                    }
+                    Text(
+                        text = subtitle,
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-
-            item(key = "profile_stats_dna") {
-                ProfileDnaAndBadgesCard(
-                    stats = stats,
-                    extendedStats = extendedStats,
-                    expanded = statsDnaExpanded,
-                    onToggleExpanded = { statsDnaExpanded = !statsDnaExpanded },
-                )
+            IconButton(onClick = { showProfileEditSheet = true }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Edit, contentDescription = "Modifica profilo", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+            }
+            IconButton(
+                onClick = { onShareProfileCard(stats, extendedStats) },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = "Condividi scheda profilo", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = onOpenAccountSettings, modifier = Modifier.size(36.dp)) {
+                if (hasUpdateAvailable) {
+                    BadgedBox(badge = { Badge(containerColor = cs.error) }) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Impostazioni", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                    }
+                } else {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Impostazioni", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                }
             }
         }
 
-        if (allTrackerItems.isNotEmpty() || searchQuery.isNotEmpty()) {
-            stickyHeader(key = "library_sticky_controls") {
-                Surface(
-                    color = cs.background,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 4.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 2.dp),
-                        ) {
-                            Text(
-                                text = "La mia Libreria",
-                                color = cs.onBackground,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            BadgePill(
-                                text = "${visibleItems.size} / ${allTrackerItems.size}",
-                                backgroundColor = cs.surfaceContainerHigh,
-                                contentColor = cs.onSurfaceVariant,
-                            )
-                        }
+        // Clean 2-Way Sub-Tab Architecture: Libreria vs Profilo & Statistiche
+        PrimaryTabRow(
+            selectedTabIndex = subTab,
+            containerColor = cs.background,
+            contentColor = cs.primary,
+        ) {
+            Tab(
+                selected = subTab == 0,
+                onClick = { onSelectSubTab(0) },
+                text = {
+                    Text(
+                        text = "Libreria (${allTrackerItems.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (subTab == 0) FontWeight.Bold else FontWeight.Medium,
+                    )
+                },
+            )
+            Tab(
+                selected = subTab == 1,
+                onClick = { onSelectSubTab(1) },
+                text = {
+                    Text(
+                        text = "Profilo & Stats",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (subTab == 1) FontWeight.Bold else FontWeight.Medium,
+                    )
+                },
+            )
+        }
 
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            placeholder = {
-                                Text(
-                                    text = "Cerca in libreria (titolo, sigla, genere, nota)...",
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Search, contentDescription = null, tint = cs.primary)
-                            },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { onSearchQueryChange("") }) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Pulisci ricerca",
-                                            tint = cs.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            shape = CircleShape,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = cs.surfaceContainerHigh,
-                                unfocusedContainerColor = cs.surfaceContainer,
-                                focusedBorderColor = cs.primary,
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedTextColor = cs.onSurface,
-                                unfocusedTextColor = cs.onSurface,
-                                cursorColor = cs.primary,
-                            ),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = { keyboard?.hide() },
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
+        if (subTab == 1) {
+            // Dedicated Profile & Statistics Dashboard (spacious, always expanded)
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                item(key = "profile_hero") {
+                    ProfileHeroHeaderCard(
+                        profile = userProfile,
+                        cloudState = cloudState,
+                        hasUpdateAvailable = hasUpdateAvailable,
+                        bannerFallbackUrl = bannerFallback,
+                        totalAnimeCount = allTrackerItems.size,
+                        onEditProfile = { showProfileEditSheet = true },
+                        onOpenCloudSheet = { showCloudSyncSheet = true },
+                        onShareProfileCard = { onShareProfileCard(stats, extendedStats) },
+                        onOpenSettings = onOpenAccountSettings,
+                    )
+                }
+
+                if (extendedStats.showcaseItems.isNotEmpty()) {
+                    item(key = "profile_showcase") {
+                        ProfileShowcaseRow(
+                            showcaseItems = extendedStats.showcaseItems,
+                            isAutoSuggested = extendedStats.isAutoSuggestedShowcase,
+                            onEditShowcase = { showShowcasePicker = true },
+                            onOpenAnime = { onOpenDetail(it) },
                         )
+                    }
+                }
 
-                        // Row 1: 5 Tracker status lists + Tutti
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(top = 2.dp),
+                item(key = "profile_stats_dna") {
+                    ProfileDnaAndBadgesCard(
+                        stats = stats,
+                        extendedStats = extendedStats,
+                        expanded = true,
+                        onToggleExpanded = {},
+                        collapsible = false,
+                    )
+                }
+            }
+        } else {
+            // Libreria Tab — Anime cards immediately visible above the fold with slim 2-row sticky filter bar
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (allTrackerItems.isNotEmpty() || searchQuery.isNotEmpty()) {
+                    stickyHeader(key = "library_sticky_controls") {
+                        Surface(
+                            color = cs.background,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            items(TrackerStatus.entries) { st ->
-                                val count = countsByStatus[st] ?: 0
-                                val selected = selectedStatus == st
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectStatus(st) },
-                                    label = {
-                                        Text(
-                                            text = "${st.label} ($count)",
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    },
-                                    shape = CircleShape,
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = cs.primaryContainer,
-                                        selectedLabelColor = cs.onPrimaryContainer,
-                                        containerColor = cs.surfaceContainer,
-                                        labelColor = cs.onSurfaceVariant,
-                                    ),
-                                    border = null,
-                                )
-                            }
-                            item {
-                                val selected = selectedStatus == null
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectStatus(null) },
-                                    label = {
-                                        Text(
-                                            text = "Tutti (${baseFilteredItems.size})",
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    },
-                                    shape = CircleShape,
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = cs.primaryContainer,
-                                        selectedLabelColor = cs.onPrimaryContainer,
-                                        containerColor = cs.surfaceContainer,
-                                        labelColor = cs.onSurfaceVariant,
-                                    ),
-                                    border = null,
-                                )
-                            }
-                        }
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                            ) {
+                                // Row 1: Compact Search + Favorites toggle + View/Sort menu
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    OutlinedTextField(
+                                        value = searchQuery,
+                                        onValueChange = onSearchQueryChange,
+                                        placeholder = {
+                                            Text(
+                                                text = "Cerca titolo, genere o nota...",
+                                                color = cs.onSurfaceVariant,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Search, contentDescription = null, tint = cs.primary, modifier = Modifier.size(19.dp))
+                                        },
+                                        trailingIcon = {
+                                            if (searchQuery.isNotEmpty()) {
+                                                IconButton(onClick = { onSearchQueryChange("") }) {
+                                                    Icon(
+                                                        Icons.Rounded.Close,
+                                                        contentDescription = "Pulisci ricerca",
+                                                        tint = cs.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = CircleShape,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = cs.surfaceContainerHigh,
+                                            unfocusedContainerColor = cs.surfaceContainer,
+                                            focusedBorderColor = cs.primary,
+                                            unfocusedBorderColor = Color.Transparent,
+                                            focusedTextColor = cs.onSurface,
+                                            unfocusedTextColor = cs.onSurface,
+                                            cursorColor = cs.primary,
+                                        ),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                                        modifier = Modifier.weight(1f),
+                                    )
 
-                        // Row 2: Preferiti filter, Raggruppa stagioni toggle, Sort order menu
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            item {
-                                FilterChip(
-                                    selected = favoritesOnly,
-                                    onClick = onToggleFavoritesOnly,
-                                    leadingIcon = {
+                                    FilledTonalIconButton(
+                                        onClick = onToggleFavoritesOnly,
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = if (favoritesOnly) cs.primaryContainer else cs.surfaceContainer,
+                                            contentColor = if (favoritesOnly) cs.primary else cs.onSurfaceVariant,
+                                        ),
+                                        modifier = Modifier.size(44.dp),
+                                    ) {
                                         Icon(
                                             imageVector = if (favoritesOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                            contentDescription = null,
-                                            tint = if (favoritesOnly) BadgeItaCoral else cs.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp),
+                                            contentDescription = "Solo preferiti",
+                                            modifier = Modifier.size(20.dp),
                                         )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "Preferiti ($favoriteMatchCount)",
-                                            fontSize = 11.sp,
-                                            fontWeight = if (favoritesOnly) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    },
-                                    shape = CircleShape,
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = cs.secondaryContainer,
-                                        selectedLabelColor = cs.onSecondaryContainer,
-                                        containerColor = cs.surfaceContainerLow,
-                                        labelColor = cs.onSurfaceVariant,
-                                    ),
-                                    border = null,
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = groupByFranchise,
-                                    onClick = onToggleGroupByFranchise,
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Layers,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "Raggruppa stagioni",
-                                            fontSize = 11.sp,
-                                            fontWeight = if (groupByFranchise) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    },
-                                    shape = CircleShape,
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = cs.secondaryContainer,
-                                        selectedLabelColor = cs.onSecondaryContainer,
-                                        containerColor = cs.surfaceContainerLow,
-                                        labelColor = cs.onSurfaceVariant,
-                                    ),
-                                    border = null,
-                                )
-                            }
-                            item {
-                                Box {
-                                    FilterChip(
-                                        selected = sortOrder != TrackerSortOrder.RECENT,
-                                        onClick = { sortMenuExpanded = true },
-                                        leadingIcon = {
+                                    }
+
+                                    Box {
+                                        val hasActiveViewOption = groupByFranchise || sortOrder != TrackerSortOrder.RECENT
+                                        FilledTonalIconButton(
+                                            onClick = { viewMenuExpanded = true },
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = if (hasActiveViewOption) cs.primaryContainer else cs.surfaceContainer,
+                                                contentColor = if (hasActiveViewOption) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                            ),
+                                            modifier = Modifier.size(44.dp),
+                                        ) {
                                             Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp),
+                                                imageVector = Icons.Rounded.Tune,
+                                                contentDescription = "Ordina e vista libreria",
+                                                modifier = Modifier.size(20.dp),
                                             )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = sortOrder.label,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        },
-                                        shape = CircleShape,
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = cs.tertiaryContainer,
-                                            selectedLabelColor = cs.onTertiaryContainer,
-                                            containerColor = cs.surfaceContainerLow,
-                                            labelColor = cs.onSurfaceVariant,
-                                        ),
-                                        border = null,
-                                    )
-                                    DropdownMenu(
-                                        expanded = sortMenuExpanded,
-                                        onDismissRequest = { sortMenuExpanded = false },
-                                    ) {
-                                        TrackerSortOrder.entries.forEach { order ->
+                                        }
+                                        DropdownMenu(
+                                            expanded = viewMenuExpanded,
+                                            onDismissRequest = { viewMenuExpanded = false },
+                                        ) {
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
-                                                        text = order.label,
-                                                        fontWeight = if (order == sortOrder) FontWeight.Bold else FontWeight.Normal,
-                                                        color = if (order == sortOrder) cs.primary else cs.onSurface,
+                                                        text = "Raggruppa stagioni",
+                                                        fontWeight = if (groupByFranchise) FontWeight.Bold else FontWeight.Normal,
                                                     )
                                                 },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                },
+                                                trailingIcon = {
+                                                    if (groupByFranchise) {
+                                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                                                    }
+                                                },
                                                 onClick = {
-                                                    onSortOrderChange(order)
-                                                    sortMenuExpanded = false
+                                                    onToggleGroupByFranchise()
+                                                    viewMenuExpanded = false
                                                 },
                                             )
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                            TrackerSortOrder.entries.forEach { order ->
+                                                val active = sortOrder == order
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "Ordina: ${order.label}",
+                                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                                        )
+                                                    },
+                                                    trailingIcon = {
+                                                        if (active) {
+                                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        onSortOrderChange(order)
+                                                        viewMenuExpanded = false
+                                                    },
+                                                )
+                                            }
                                         }
+                                    }
+                                }
+
+                                // Row 2: Single uniform Status FilterChip strip
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(TrackerStatus.entries) { st ->
+                                        val count = countsByStatus[st] ?: 0
+                                        val selected = selectedStatus == st
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { onSelectStatus(st) },
+                                            label = {
+                                                Text(
+                                                    text = "${st.label} ($count)",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            },
+                                            shape = CircleShape,
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = cs.primaryContainer,
+                                                selectedLabelColor = cs.onPrimaryContainer,
+                                                containerColor = cs.surfaceContainer,
+                                                labelColor = cs.onSurfaceVariant,
+                                            ),
+                                            border = null,
+                                        )
+                                    }
+                                    item {
+                                        val selected = selectedStatus == null
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { onSelectStatus(null) },
+                                            label = {
+                                                Text(
+                                                    text = "Tutti (${baseFilteredItems.size})",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            },
+                                            shape = CircleShape,
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = cs.primaryContainer,
+                                                selectedLabelColor = cs.onPrimaryContainer,
+                                                containerColor = cs.surfaceContainer,
+                                                labelColor = cs.onSurfaceVariant,
+                                            ),
+                                            border = null,
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        when {
-            allTrackerItems.isEmpty() -> {
-                item(key = "empty_library") {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 36.dp, horizontal = 24.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CollectionsBookmark,
-                            contentDescription = null,
-                            tint = cs.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(56.dp),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "La tua Libreria è vuota",
-                            color = cs.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Inizia un episodio o aggiungi un anime al Tracker dalla sua scheda per tenere traccia di tutto.",
-                            color = cs.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                        )
+                when {
+                    allTrackerItems.isEmpty() -> {
+                        item {
+                            EmptyLibraryPlaceholder(
+                                title = "La tua Libreria è vuota",
+                                subtitle = "Gli anime che guardi, salvi nei Preferiti o importi da Suite TV appariranno qui organizzati per stato.",
+                            )
+                        }
                     }
-                }
-            }
 
-            visibleItems.isEmpty() -> {
-                item(key = "empty_filter") {
-                    val otherTabMatches = baseFilteredItems.size
-                    TrackerEmptyFilterBox(
-                        selectedStatus = selectedStatus,
-                        query = trimmedQuery,
-                        favoritesOnly = favoritesOnly,
-                        otherTabMatches = otherTabMatches,
-                        onShowAll = { onSelectStatus(null) },
-                        onClearFavoritesOnly = onToggleFavoritesOnly,
-                        onClearSearch = { onSearchQueryChange("") },
-                    )
-                }
-            }
+                    visibleItems.isEmpty() -> {
+                        val alternativeStatus = if (selectedStatus != null) {
+                            TrackerStatus.entries.firstOrNull { (countsByStatus[it] ?: 0) > 0 }
+                        } else {
+                            null
+                        }
+                        item {
+                            EmptyFilterPlaceholder(
+                                isSearching = isSearching,
+                                query = trimmedQuery,
+                                selectedStatus = selectedStatus,
+                                favoritesOnly = favoritesOnly,
+                                alternativeStatus = alternativeStatus,
+                                alternativeCount = alternativeStatus?.let { countsByStatus[it] ?: 0 } ?: 0,
+                                onJumpToStatus = { st -> onSelectStatus(st) },
+                                onResetFilters = {
+                                    if (favoritesOnly) onToggleFavoritesOnly()
+                                    if (selectedStatus != null) onSelectStatus(null)
+                                    if (isSearching) onSearchQueryChange("")
+                                },
+                                onClearSearch = { onSearchQueryChange("") },
+                            )
+                        }
+                    }
 
-            groupByFranchise -> {
-                items(franchiseGroups, key = { "grp_${it.franchiseKey}_${it.seasons.first().uniqueKey}" }) { group ->
-                    if (group.seasons.size == 1) {
-                        val item = group.seasons.first()
-                        TrackerAnimeCard(
-                            item = item,
-                            showStatusPill = selectedStatus == null,
-                            isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
-                                prefs = notifPrefs,
-                                uniqueKey = item.uniqueKey,
-                                favoriteKeys = favoriteKeys,
-                                watchingKeys = watchingKeys,
-                            ),
-                            onResume = {
-                                keyboard?.hide()
-                                onResume(item.entry)
-                            },
-                            onOpenDetail = {
-                                keyboard?.hide()
-                                onOpenDetail(item.anime)
-                            },
-                            onIncrementEpisode = { onIncrementEpisode(item.anime) },
-                            onToggleNotification = { onToggleNotification(item.anime) },
-                            onToggleFavorite = { onToggleFavorite(item.anime) },
-                            onEditTracker = { editingItem = item },
-                        )
-                    } else {
-                        val expanded = group.franchiseKey in expandedFranchises
-                        FranchiseTrackerCard(
-                            group = group,
-                            expanded = expanded,
-                            showStatusPill = selectedStatus == null,
-                            favoriteKeys = favoriteKeys,
-                            watchingKeys = watchingKeys,
-                            notifPrefs = notifPrefs,
-                            onToggleExpand = {
-                                expandedFranchises = if (expanded) {
-                                    expandedFranchises - group.franchiseKey
-                                } else {
-                                    expandedFranchises + group.franchiseKey
-                                }
-                            },
-                            onResume = {
-                                keyboard?.hide()
-                                onResume(it)
-                            },
-                            onOpenDetail = {
-                                keyboard?.hide()
-                                onOpenDetail(it)
-                            },
-                            onIncrementEpisode = onIncrementEpisode,
-                            onToggleNotification = onToggleNotification,
-                            onToggleFavorite = onToggleFavorite,
-                            onEditTracker = { editingItem = it },
-                        )
+                    groupByFranchise -> {
+                        items(franchiseGroups, key = { "grp_${it.franchiseKey}" }) { group ->
+                            if (group.seasons.size == 1) {
+                                val single = group.seasons.first()
+                                TrackerAnimeCard(
+                                    item = single,
+                                    showStatusPill = selectedStatus == null,
+                                    isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
+                                        prefs = notifPrefs,
+                                        uniqueKey = single.uniqueKey,
+                                        favoriteKeys = favoriteKeys,
+                                        watchingKeys = watchingKeys,
+                                    ),
+                                    onResume = {
+                                        keyboard?.hide()
+                                        onResume(single.entry)
+                                    },
+                                    onOpenDetail = {
+                                        keyboard?.hide()
+                                        onOpenDetail(single.anime)
+                                    },
+                                    onIncrementEpisode = { onIncrementEpisode(single.anime) },
+                                    onEditTracker = { editingItem = single },
+                                )
+                            } else {
+                                val isExpanded = group.franchiseKey in expandedFranchises
+                                FranchiseTrackerCard(
+                                    group = group,
+                                    expanded = isExpanded,
+                                    showStatusPill = selectedStatus == null,
+                                    favoriteKeys = favoriteKeys,
+                                    watchingKeys = watchingKeys,
+                                    notifPrefs = notifPrefs,
+                                    onToggleExpand = {
+                                        expandedFranchises = if (isExpanded) {
+                                            expandedFranchises - group.franchiseKey
+                                        } else {
+                                            expandedFranchises + group.franchiseKey
+                                        }
+                                    },
+                                    onResume = {
+                                        keyboard?.hide()
+                                        onResume(it)
+                                    },
+                                    onOpenDetail = {
+                                        keyboard?.hide()
+                                        onOpenDetail(it)
+                                    },
+                                    onIncrementEpisode = onIncrementEpisode,
+                                    onEditTracker = { editingItem = it },
+                                )
+                            }
+                        }
                     }
-                }
-            }
 
-            selectedStatus == TrackerStatus.WATCHING -> {
-                val readyToWatch = visibleItems.filter { !it.entry.isWaitingForNewEpisode }
-                val waitingForNext = visibleItems.filter { it.entry.isWaitingForNewEpisode }
-                if (readyToWatch.isNotEmpty()) {
-                    item(key = "hdr_ready") {
-                        TrackerSectionHeader(
-                            title = "Episodi da vedere",
-                            count = readyToWatch.size,
-                            accentColor = cs.primary,
-                        )
-                    }
-                    items(readyToWatch, key = { "ready_${it.uniqueKey}" }) { item ->
-                        TrackerAnimeCard(
-                            item = item,
-                            showStatusPill = false,
-                            isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
-                                prefs = notifPrefs,
-                                uniqueKey = item.uniqueKey,
-                                favoriteKeys = favoriteKeys,
-                                watchingKeys = watchingKeys,
-                            ),
-                            onResume = {
-                                keyboard?.hide()
-                                onResume(item.entry)
-                            },
-                            onOpenDetail = {
-                                keyboard?.hide()
-                                onOpenDetail(item.anime)
-                            },
-                            onIncrementEpisode = { onIncrementEpisode(item.anime) },
-                            onToggleNotification = { onToggleNotification(item.anime) },
-                            onToggleFavorite = { onToggleFavorite(item.anime) },
-                            onEditTracker = { editingItem = item },
-                        )
-                    }
-                }
+                    selectedStatus == TrackerStatus.WATCHING -> {
+                        val readyItems = visibleItems.filter { !it.entry.isWaitingForNewEpisode }
+                        val waitingItems = visibleItems.filter { it.entry.isWaitingForNewEpisode }
 
-                if (waitingForNext.isNotEmpty()) {
-                    item(key = "hdr_waiting") {
-                        TrackerSectionHeader(
-                            title = "In pari — in attesa uscita",
-                            count = waitingForNext.size,
-                            accentColor = BadgeGreen,
-                            modifier = Modifier.padding(top = if (readyToWatch.isNotEmpty()) 6.dp else 0.dp),
-                        )
+                        if (readyItems.isNotEmpty() && waitingItems.isNotEmpty()) {
+                            item(key = "hdr_watching_ready") {
+                                TrackerSectionHeader(
+                                    title = "Da guardare ora",
+                                    count = readyItems.size,
+                                    accentColor = cs.primary,
+                                )
+                            }
+                        }
+                        items(readyItems, key = { "tr_${it.uniqueKey}" }) { item ->
+                            TrackerAnimeCard(
+                                item = item,
+                                showStatusPill = false,
+                                isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
+                                    prefs = notifPrefs,
+                                    uniqueKey = item.uniqueKey,
+                                    favoriteKeys = favoriteKeys,
+                                    watchingKeys = watchingKeys,
+                                ),
+                                onResume = {
+                                    keyboard?.hide()
+                                    onResume(item.entry)
+                                },
+                                onOpenDetail = {
+                                    keyboard?.hide()
+                                    onOpenDetail(item.anime)
+                                },
+                                onIncrementEpisode = { onIncrementEpisode(item.anime) },
+                                onEditTracker = { editingItem = item },
+                            )
+                        }
+                        if (waitingItems.isNotEmpty()) {
+                            item(key = "hdr_watching_waiting") {
+                                TrackerSectionHeader(
+                                    title = "In pari — in attesa uscita",
+                                    count = waitingItems.size,
+                                    accentColor = BadgeGreen,
+                                    modifier = Modifier.padding(top = if (readyItems.isNotEmpty()) 6.dp else 0.dp),
+                                )
+                            }
+                            items(waitingItems, key = { "tr_wait_${it.uniqueKey}" }) { item ->
+                                TrackerAnimeCard(
+                                    item = item,
+                                    showStatusPill = false,
+                                    isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
+                                        prefs = notifPrefs,
+                                        uniqueKey = item.uniqueKey,
+                                        favoriteKeys = favoriteKeys,
+                                        watchingKeys = watchingKeys,
+                                    ),
+                                    onResume = {
+                                        keyboard?.hide()
+                                        onResume(item.entry)
+                                    },
+                                    onOpenDetail = {
+                                        keyboard?.hide()
+                                        onOpenDetail(item.anime)
+                                    },
+                                    onIncrementEpisode = { onIncrementEpisode(item.anime) },
+                                    onEditTracker = { editingItem = item },
+                                )
+                            }
+                        }
                     }
-                    items(waitingForNext, key = { "wait_${it.uniqueKey}" }) { item ->
-                        TrackerAnimeCard(
-                            item = item,
-                            showStatusPill = false,
-                            isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
-                                prefs = notifPrefs,
-                                uniqueKey = item.uniqueKey,
-                                favoriteKeys = favoriteKeys,
-                                watchingKeys = watchingKeys,
-                            ),
-                            onResume = {
-                                keyboard?.hide()
-                                onResume(item.entry)
-                            },
-                            onOpenDetail = {
-                                keyboard?.hide()
-                                onOpenDetail(item.anime)
-                            },
-                            onIncrementEpisode = { onIncrementEpisode(item.anime) },
-                            onToggleNotification = { onToggleNotification(item.anime) },
-                            onToggleFavorite = { onToggleFavorite(item.anime) },
-                            onEditTracker = { editingItem = item },
-                        )
-                    }
-                }
-            }
 
-            else -> {
-                items(visibleItems, key = { "flat_${it.uniqueKey}" }) { item ->
-                    TrackerAnimeCard(
-                        item = item,
-                        showStatusPill = selectedStatus == null,
-                        isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
-                            prefs = notifPrefs,
-                            uniqueKey = item.uniqueKey,
-                            favoriteKeys = favoriteKeys,
-                            watchingKeys = watchingKeys,
-                        ),
-                        onResume = {
-                            keyboard?.hide()
-                            onResume(item.entry)
-                        },
-                        onOpenDetail = {
-                            keyboard?.hide()
-                            onOpenDetail(item.anime)
-                        },
-                        onIncrementEpisode = { onIncrementEpisode(item.anime) },
-                        onToggleNotification = { onToggleNotification(item.anime) },
-                        onToggleFavorite = { onToggleFavorite(item.anime) },
-                        onEditTracker = { editingItem = item },
-                    )
+                    else -> {
+                        items(visibleItems, key = { "tr_${it.uniqueKey}" }) { item ->
+                            TrackerAnimeCard(
+                                item = item,
+                                showStatusPill = selectedStatus == null,
+                                isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
+                                    prefs = notifPrefs,
+                                    uniqueKey = item.uniqueKey,
+                                    favoriteKeys = favoriteKeys,
+                                    watchingKeys = watchingKeys,
+                                ),
+                                onResume = {
+                                    keyboard?.hide()
+                                    onResume(item.entry)
+                                },
+                                onOpenDetail = {
+                                    keyboard?.hide()
+                                    onOpenDetail(item.anime)
+                                },
+                                onIncrementEpisode = { onIncrementEpisode(item.anime) },
+                                onEditTracker = { editingItem = item },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -836,77 +906,6 @@ private fun groupTrackerItemsByFranchise(items: List<TrackerItem>): List<Franchi
 }
 
 @Composable
-private fun TrackerStatsCard(
-    stats: TrackerStats,
-    modifier: Modifier = Modifier,
-) {
-    val cs = MaterialTheme.colorScheme
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            TrackerStatCell(
-                value = stats.formattedWatchTime(),
-                label = "Tempo",
-                modifier = Modifier.weight(1f),
-            )
-            TrackerStatCell(
-                value = stats.totalEpisodesWatched.toString(),
-                label = "Episodi",
-                modifier = Modifier.weight(1f),
-            )
-            TrackerStatCell(
-                value = stats.completedSeriesCount.toString(),
-                label = "Completati",
-                modifier = Modifier.weight(1f),
-            )
-            TrackerStatCell(
-                value = stats.averageRating?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
-                label = "Media voto",
-                valueColor = if (stats.averageRating != null) StarAmber else cs.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TrackerStatCell(
-    value: String,
-    label: String,
-    valueColor: Color = MaterialTheme.colorScheme.onSurface,
-    modifier: Modifier = Modifier,
-) {
-    val cs = MaterialTheme.colorScheme
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier,
-    ) {
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1,
-        )
-        Text(
-            text = label,
-            color = cs.onSurfaceVariant,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
 private fun TrackerSectionHeader(
     title: String,
     count: Int,
@@ -927,8 +926,7 @@ private fun TrackerSectionHeader(
         Text(
             text = "$title ($count)",
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.ExtraBold,
+            style = MaterialTheme.typography.titleSmall,
         )
     }
 }
@@ -945,8 +943,6 @@ private fun FranchiseTrackerCard(
     onResume: (WatchHistoryEntry) -> Unit,
     onOpenDetail: (AnimeItem) -> Unit,
     onIncrementEpisode: (AnimeItem) -> Unit,
-    onToggleNotification: (AnimeItem) -> Unit,
-    onToggleFavorite: (AnimeItem) -> Unit,
     onEditTracker: (TrackerItem) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -957,8 +953,8 @@ private fun FranchiseTrackerCard(
     val avgRating = ratings.takeIf { it.isNotEmpty() }?.average()
 
     Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -966,7 +962,7 @@ private fun FranchiseTrackerCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onToggleExpand)
-                    .padding(12.dp),
+                    .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AsyncImage(
@@ -974,59 +970,35 @@ private fun FranchiseTrackerCard(
                     contentDescription = group.displayTitle,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .width(56.dp)
-                        .height(80.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(cs.surfaceContainer),
+                        .width(54.dp)
+                        .height(78.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.surfaceContainerHigh),
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = group.displayTitle,
                         color = cs.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.titleSmall,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BadgePill(
-                            text = "${group.seasons.size} stagioni",
-                            backgroundColor = cs.primaryContainer,
-                            contentColor = cs.onPrimaryContainer,
-                        )
-                        if (totalTarget > 0) {
-                            Text(
-                                text = "$totalWatched/$totalTarget ep",
-                                color = cs.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        if (avgRating != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.Star,
-                                    contentDescription = null,
-                                    tint = StarAmber,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Spacer(Modifier.width(2.dp))
-                                Text(
-                                    text = String.format(Locale.US, "%.1f", avgRating),
-                                    color = cs.onSurface,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
+                    Spacer(Modifier.height(4.dp))
+                    val meta = buildList {
+                        add("${group.seasons.size} stagioni")
+                        if (totalTarget > 0) add("$totalWatched/$totalTarget ep")
+                        if (avgRating != null) add("★ ${String.format(Locale.US, "%.1f", avgRating)}")
+                    }.joinToString(" • ")
+                    Text(
+                        text = meta,
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     if (totalTarget > 0) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(
                             progress = { (totalWatched.toFloat() / totalTarget.toFloat()).coerceIn(0f, 1f) },
                             modifier = Modifier
@@ -1034,7 +1006,7 @@ private fun FranchiseTrackerCard(
                                 .height(4.dp)
                                 .clip(CircleShape),
                             color = if (totalWatched >= totalTarget) BadgeGreen else cs.primary,
-                            trackColor = cs.surfaceContainer,
+                            trackColor = cs.surfaceContainerHigh,
                         )
                     }
                 }
@@ -1065,8 +1037,6 @@ private fun FranchiseTrackerCard(
                             onResume = { onResume(seasonItem.entry) },
                             onOpenDetail = { onOpenDetail(seasonItem.anime) },
                             onIncrementEpisode = { onIncrementEpisode(seasonItem.anime) },
-                            onToggleNotification = { onToggleNotification(seasonItem.anime) },
-                            onToggleFavorite = { onToggleFavorite(seasonItem.anime) },
                             onEditTracker = { onEditTracker(seasonItem) },
                         )
                     }
@@ -1076,7 +1046,6 @@ private fun FranchiseTrackerCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TrackerAnimeCard(
     item: TrackerItem,
@@ -1085,8 +1054,6 @@ private fun TrackerAnimeCard(
     onResume: () -> Unit,
     onOpenDetail: () -> Unit,
     onIncrementEpisode: () -> Unit,
-    onToggleNotification: () -> Unit,
-    onToggleFavorite: () -> Unit,
     onEditTracker: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1097,243 +1064,177 @@ private fun TrackerAnimeCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpenDetail),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AsyncImage(
-                model = anime.displayImageUrl,
-                contentDescription = anime.title,
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
-                    .width(72.dp)
-                    .height(106.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .width(62.dp)
+                    .height(88.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(cs.surfaceContainerHigh),
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = anime.title,
-                        color = cs.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onEditTracker, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Modifica stato, voto e note",
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+            ) {
+                AsyncImage(
+                    model = anime.displayImageUrl,
+                    contentDescription = anime.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (anime.isDub) {
                     BadgePill(
-                        text = if (anime.isDub) "ITA" else "SUB",
-                        backgroundColor = if (anime.isDub) BadgeItaCoral else BadgeSubBlue,
+                        text = "ITA",
+                        backgroundColor = BadgeItaCoral,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(4.dp),
                     )
-                    if (showStatusPill) {
-                        BadgePill(
-                            text = item.status.label,
-                            backgroundColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurfaceVariant,
-                        )
-                    }
-                    if (entry.hasFreshNewEpisode) {
-                        BadgePill(
-                            text = entry.nextAvailableEpisodeLabel?.let { "Nuovo • Ep. $it" } ?: "Nuovo ep.",
-                            backgroundColor = cs.primary,
-                            contentColor = cs.onPrimary,
-                        )
-                    } else if (entry.isWaitingForNewEpisode) {
-                        val targetLabel = if (item.targetEpisodesCount > 0) {
-                            "In pari • ${item.watchedEpisodesCount}/${item.targetEpisodesCount}"
-                        } else {
-                            "In pari"
-                        }
-                        BadgePill(
-                            text = targetLabel,
-                            backgroundColor = BadgeGreen.copy(alpha = 0.2f),
-                            contentColor = BadgeGreen,
-                        )
-                    }
-                    entry.userRating?.let { rating ->
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(StarAmber.copy(alpha = 0.16f))
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.Star,
-                                contentDescription = null,
-                                tint = StarAmber,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Text(
-                                text = "$rating/10",
-                                color = cs.onSurface,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    if (entry.rewatchCount > 0) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(cs.tertiaryContainer)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.Repeat,
-                                contentDescription = null,
-                                tint = cs.onTertiaryContainer,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Text(
-                                text = "×${entry.rewatchCount}",
-                                color = cs.onTertiaryContainer,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
                 }
+            }
 
-                Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.width(12.dp))
 
-                val progressText = when {
-                    !entry.hasStartedWatching && item.status == TrackerStatus.PLAN_TO_WATCH -> {
-                        if (item.targetEpisodesCount > 0) "Da iniziare • ${item.targetEpisodesCount} ep" else "Da iniziare"
-                    }
-                    !entry.completed && entry.progressMs > 0L && entry.currentEpisodeNum.isNotBlank() -> {
-                        "Ep. ${entry.currentEpisodeNum} • ${formatTimeMs(entry.progressMs)}" +
-                            if (entry.durationMs > 0L) " / ${formatTimeMs(entry.durationMs)}" else ""
-                    }
-                    item.targetEpisodesCount > 0 -> {
-                        "${item.watchedEpisodesCount} / ${item.targetEpisodesCount} ep visti"
-                    }
-                    item.watchedEpisodesCount > 0 -> {
-                        "${item.watchedEpisodesCount} ep visti"
-                    }
-                    else -> anime.status
-                }
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = progressText,
-                    color = cs.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    maxLines = 1,
+                    text = anime.title,
+                    color = cs.onSurface,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                if (entry.personalNote.isNotBlank()) {
-                    Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
+
+                // Quiet 1-line inline metadata (replaces 5-badge FlowRow spam)
+                val progressText = when {
+                    item.targetEpisodesCount > 0 -> "${item.watchedEpisodesCount}/${item.targetEpisodesCount} ep"
+                    item.watchedEpisodesCount > 0 -> "${item.watchedEpisodesCount} ep"
+                    else -> "Non iniziato"
+                }
+                val metaParts = buildList {
+                    add(if (anime.isDub) "ITA" else "SUB")
+                    if (showStatusPill) add(item.status.label)
+                    add(progressText)
+                    if (entry.hasFreshNewEpisode && entry.nextAvailableEpisodeLabel != null) {
+                        add("Nuovo Ep. ${entry.nextAvailableEpisodeLabel}")
+                    } else if (entry.isWaitingForNewEpisode) {
+                        add("In pari")
+                    }
+                    entry.userRating?.let { add("★ $it") }
+                    if (entry.rewatchCount > 0) add("×${entry.rewatchCount}")
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Text(
-                        text = "\"${entry.personalNote}\"",
-                        color = cs.onSurfaceVariant.copy(alpha = 0.85f),
-                        fontSize = 11.sp,
+                        text = metaParts.joinToString(" • "),
+                        color = if (entry.hasFreshNewEpisode) cs.primary else cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (item.isFavorite) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = "Preferito",
+                            tint = cs.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    if (isNotificationEnabled) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = "Notifiche attive",
+                            tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+
+                if (item.targetEpisodesCount > 0 || item.trackerProgressFraction > 0f) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { item.trackerProgressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape),
+                        color = when (item.status) {
+                            TrackerStatus.COMPLETED -> BadgeGreen
+                            TrackerStatus.DROPPED -> cs.error
+                            TrackerStatus.ON_HOLD -> cs.tertiary
+                            else -> cs.primary
+                        },
+                        trackColor = cs.surfaceContainerHigh,
+                    )
+                }
+
+                if (entry.personalNote.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = entry.personalNote,
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
                         fontStyle = FontStyle.Italic,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
 
-                Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.width(6.dp))
 
-                LinearProgressIndicator(
-                    progress = { item.trackerProgressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(CircleShape),
-                    color = if (item.status == TrackerStatus.COMPLETED || entry.isWaitingForNewEpisode) BadgeGreen else cs.primary,
-                    trackColor = cs.surfaceContainerHigh,
-                )
-
-                Spacer(Modifier.height(8.dp))
-
+            // Compact trailing actions (Play, optional +1, Edit sheet with Fav/Bell)
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val primaryCta = when {
-                        !entry.hasStartedWatching -> "Inizia"
-                        !entry.completed -> "Riprendi"
-                        !entry.isCaughtUp -> "Prossimo"
-                        else -> "Riguarda"
-                    }
-                    Button(
-                        onClick = onResume,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        shape = CircleShape,
-                        modifier = Modifier.height(34.dp),
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text(primaryCta, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
                     if (item.canIncrementNextEpisode) {
                         FilledTonalButton(
                             onClick = onIncrementEpisode,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             shape = CircleShape,
-                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(2.dp))
-                            Text("1 ep.", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("+1", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         }
                     }
-
-                    Spacer(Modifier.weight(1f))
-
                     FilledTonalIconButton(
-                        onClick = onToggleFavorite,
+                        onClick = {
+                            if (entry.hasStartedWatching) onResume() else onOpenDetail()
+                        },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.primaryContainer,
+                            contentColor = cs.onPrimaryContainer,
+                        ),
                         modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
-                            imageVector = if (item.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = if (item.isFavorite) "Rimuovi dai preferiti" else "Aggiungi ai preferiti",
-                            tint = if (item.isFavorite) BadgeItaCoral else cs.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(17.dp),
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = if (entry.hasStartedWatching) "Riprendi" else "Guarda",
+                            modifier = Modifier.size(19.dp),
                         )
                     }
-
-                    FilledTonalIconButton(
-                        onClick = onToggleNotification,
-                        modifier = Modifier.size(34.dp),
+                    IconButton(
+                        onClick = onEditTracker,
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
-                            imageVector = if (isNotificationEnabled) {
-                                Icons.Rounded.NotificationsActive
-                            } else {
-                                Icons.Rounded.NotificationsOff
-                            },
-                            contentDescription = if (isNotificationEnabled) "Disattiva notifiche" else "Attiva notifiche",
-                            tint = if (isNotificationEnabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(17.dp),
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Modifica stato, voto, preferito e notifiche",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -1343,62 +1244,89 @@ private fun TrackerAnimeCard(
 }
 
 @Composable
-private fun TrackerEmptyFilterBox(
-    selectedStatus: TrackerStatus?,
+private fun EmptyLibraryPlaceholder(
+    title: String,
+    subtitle: String,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 48.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.CollectionsBookmark,
+            contentDescription = null,
+            tint = cs.primary.copy(alpha = 0.7f),
+            modifier = Modifier.size(44.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = title,
+            color = cs.onSurface,
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            color = cs.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun EmptyFilterPlaceholder(
+    isSearching: Boolean,
     query: String,
+    selectedStatus: TrackerStatus?,
     favoritesOnly: Boolean,
-    otherTabMatches: Int,
-    onShowAll: () -> Unit,
-    onClearFavoritesOnly: () -> Unit,
+    alternativeStatus: TrackerStatus?,
+    alternativeCount: Int,
+    onJumpToStatus: (TrackerStatus) -> Unit,
+    onResetFilters: () -> Unit,
     onClearSearch: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(24.dp),
-        ) {
-            Icon(
-                imageVector = if (query.isNotEmpty()) Icons.Rounded.Search else Icons.Rounded.CollectionsBookmark,
-                contentDescription = null,
-                tint = cs.onSurfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.size(54.dp),
-            )
-            Spacer(Modifier.height(12.dp))
-            val msg = when {
-                query.isNotEmpty() && selectedStatus != null ->
-                    "Nessun risultato in \"${selectedStatus.label}\" per \"$query\""
-                query.isNotEmpty() ->
-                    "Nessun risultato nella libreria per \"$query\""
-                favoritesOnly && selectedStatus != null ->
-                    "Nessun preferito in \"${selectedStatus.label}\""
-                selectedStatus != null ->
-                    "Nessun anime in \"${selectedStatus.label}\""
-                else -> "Nessun anime trovato con questi filtri"
-            }
-            Text(
-                text = msg,
-                color = cs.onSurface,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-            )
-            if (selectedStatus != null && otherTabMatches > 0) {
-                Spacer(Modifier.height(12.dp))
-                FilledTonalButton(onClick = onShowAll, shape = CircleShape) {
-                    Text("Mostra tutti ($otherTabMatches)", fontWeight = FontWeight.SemiBold)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 36.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val title = when {
+            isSearching -> "Nessun risultato per \"$query\""
+            favoritesOnly && selectedStatus != null -> "Nessun preferito in \"${selectedStatus.label}\""
+            favoritesOnly -> "Nessun anime nei Preferiti"
+            selectedStatus != null -> "Nessun anime in \"${selectedStatus.label}\""
+            else -> "Nessun anime trovato"
+        }
+        Text(
+            text = title,
+            color = cs.onSurface,
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (alternativeStatus != null && alternativeCount > 0) {
+                FilledTonalButton(
+                    onClick = { onJumpToStatus(alternativeStatus) },
+                    shape = CircleShape,
+                ) {
+                    Text("${alternativeStatus.label} ($alternativeCount)")
                 }
             }
-            if (favoritesOnly) {
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onClearFavoritesOnly) {
-                    Text("Disattiva filtro Preferiti", fontWeight = FontWeight.SemiBold)
+            if (favoritesOnly || selectedStatus != null) {
+                TextButton(onClick = onResetFilters) {
+                    Text("Mostra tutti")
                 }
-            }
-            if (query.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
+            } else if (isSearching) {
                 TextButton(onClick = onClearSearch) {
-                    Text("Pulisci ricerca", fontWeight = FontWeight.SemiBold)
+                    Text("Pulisci ricerca")
                 }
             }
         }
@@ -1416,6 +1344,10 @@ internal fun TrackerEditBottomSheet(
     onDismiss: () -> Unit,
     onSave: (status: TrackerStatus, rating: Int?, rewatchCount: Int, note: String) -> Unit,
     onRemove: (() -> Unit)? = null,
+    isFavorite: Boolean? = null,
+    isNotificationEnabled: Boolean? = null,
+    onToggleFavorite: (() -> Unit)? = null,
+    onToggleNotification: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1449,17 +1381,68 @@ internal fun TrackerEditBottomSheet(
                 Text(
                     text = "Tracker Anime",
                     color = cs.primary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.labelMedium,
                 )
                 Text(
                     text = anime.title,
                     color = cs.onSurface,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.titleLarge,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            // Azioni rapide Preferito & Notifiche (ora accessibili comodamente senza affollare ogni card)
+            if (onToggleFavorite != null || onToggleNotification != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (onToggleFavorite != null && isFavorite != null) {
+                        FilterChip(
+                            selected = isFavorite,
+                            onClick = onToggleFavorite,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text(if (isFavorite) "Nei Preferiti" else "Aggiungi ai Preferiti") },
+                            shape = CircleShape,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primaryContainer,
+                                selectedLabelColor = cs.onPrimaryContainer,
+                                containerColor = cs.surfaceContainerHigh,
+                                labelColor = cs.onSurfaceVariant,
+                            ),
+                            border = null,
+                        )
+                    }
+                    if (onToggleNotification != null && isNotificationEnabled != null) {
+                        FilterChip(
+                            selected = isNotificationEnabled,
+                            onClick = onToggleNotification,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isNotificationEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text(if (isNotificationEnabled) "Notifiche ON" else "Notifiche OFF") },
+                            shape = CircleShape,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primaryContainer,
+                                selectedLabelColor = cs.onPrimaryContainer,
+                                containerColor = cs.surfaceContainerHigh,
+                                labelColor = cs.onSurfaceVariant,
+                            ),
+                            border = null,
+                        )
+                    }
+                }
             }
 
             // 1. Stato di visione
@@ -1467,8 +1450,7 @@ internal fun TrackerEditBottomSheet(
                 Text(
                     text = "Stato",
                     color = cs.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelLarge,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1482,7 +1464,7 @@ internal fun TrackerEditBottomSheet(
                             label = {
                                 Text(
                                     text = st.label,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 )
                             },
@@ -1509,15 +1491,14 @@ internal fun TrackerEditBottomSheet(
                     Text(
                         text = "Il mio voto",
                         color = cs.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                     if (selectedRating != null) {
                         TextButton(
                             onClick = { selectedRating = null },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         ) {
-                            Text("Rimuovi voto", fontSize = 12.sp)
+                            Text("Rimuovi voto", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -1543,8 +1524,8 @@ internal fun TrackerEditBottomSheet(
                                     }
                                     Text(
                                         text = score.toString(),
-                                        fontSize = 12.sp,
-                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     )
                                 }
                             },
@@ -1571,13 +1552,12 @@ internal fun TrackerEditBottomSheet(
                     Text(
                         text = "Rewatch completati",
                         color = cs.onSurface,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
                         text = "Quante volte hai rivisto questa serie",
                         color = cs.onSurfaceVariant,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 Row(
@@ -1594,8 +1574,7 @@ internal fun TrackerEditBottomSheet(
                     Text(
                         text = rewatchCount.toString(),
                         color = cs.onSurface,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     FilledTonalIconButton(
                         onClick = { if (rewatchCount < 99) rewatchCount++ },
@@ -1615,7 +1594,7 @@ internal fun TrackerEditBottomSheet(
                 supportingText = { Text("${note.length}/500") },
                 minLines = 2,
                 maxLines = 4,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -1647,7 +1626,7 @@ internal fun TrackerEditBottomSheet(
                         onClick = { onSave(selectedStatus, selectedRating, rewatchCount, note) },
                         shape = CircleShape,
                     ) {
-                        Text("Salva", fontWeight = FontWeight.Bold)
+                        Text("Salva", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

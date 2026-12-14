@@ -34,6 +34,7 @@ class JsonFileStore<T>(
     companion object {
         val DefaultJson = Json {
             ignoreUnknownKeys = true
+            coerceInputValues = true
             prettyPrint = true
             encodeDefaults = true
         }
@@ -66,12 +67,12 @@ class JsonFileStore<T>(
                 needsInitialWrite || hadPending
             }
             if (shouldPersist) {
-                writeSnapshotToDisk(_state.value)
+                writeLatestSnapshotToDisk()
             }
             initDone.complete(Unit)
 
             for (signal in writeSignal) {
-                writeSnapshotToDisk(_state.value)
+                writeLatestSnapshotToDisk()
             }
         }
     }
@@ -103,7 +104,7 @@ class JsonFileStore<T>(
     suspend fun flush() {
         initDone.await()
         withContext(ioDispatcher) {
-            writeSnapshotToDisk(_state.value)
+            writeLatestSnapshotToDisk()
         }
     }
 
@@ -124,7 +125,8 @@ class JsonFileStore<T>(
         }
     }
 
-    private suspend fun writeSnapshotToDisk(snapshot: T) = diskMutex.withLock {
+    private suspend fun writeLatestSnapshotToDisk() = diskMutex.withLock {
+        val snapshot = synchronized(stateLock) { _state.value }
         runCatching {
             file.parentFile?.mkdirs()
             val payload = json.encodeToString(serializer, snapshot)

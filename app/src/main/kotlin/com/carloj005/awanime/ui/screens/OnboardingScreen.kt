@@ -57,7 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.core.net.toUri
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -160,16 +160,14 @@ fun OnboardingScreen(
             Text(
                 text = "Benvenuto su AW Anime",
                 color = cs.onBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.headlineMedium,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Scegli come gestire il tuo Profilo, il Tracker serie, le statistiche e la sincronizzazione tra i tuoi dispositivi.",
+                text = "Scegli come gestire profilo, libreria e sincronizzazione tra dispositivi.",
                 color = cs.onSurfaceVariant,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )
 
@@ -186,12 +184,12 @@ fun OnboardingScreen(
 
             // Option 1 & 2: Cloud Sync Card (Google + Email)
             Card(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -203,17 +201,15 @@ fun OnboardingScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Account Cloud Sync (Consigliato)",
+                            text = "Account Cloud Sync",
                             color = cs.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            style = MaterialTheme.typography.titleMedium,
                         )
                     }
                     Text(
-                        text = "Backup privato gratuito su Firebase: mantieni sincronizzati episodi visti, voti, preferiti e profilo tra smartphone e tablet.",
+                        text = "Backup privato gratuito su Firebase: mantieni sincronizzati episodi, voti, preferiti e profilo.",
                         color = cs.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
 
                     cloudState.errorMessage?.let { err ->
@@ -288,12 +284,12 @@ fun OnboardingScreen(
 
             // Option 3: Local Profile Card
             Card(
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.padding(18.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -309,16 +305,14 @@ fun OnboardingScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Account Locale (solo sul telefono)",
+                                text = "Account Locale",
                                 color = cs.onSurface,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                text = "Nessuna email richiesta. Puoi collegare Google o Email più tardi senza perdere nulla.",
+                                text = "Nessuna email richiesta. Potrai collegare Google o Email in seguito.",
                                 color = cs.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                style = MaterialTheme.typography.bodySmall,
                             )
                         }
                     }
@@ -409,7 +403,7 @@ fun OnboardingScreen(
 
                             Button(
                                 onClick = {
-                                    val parsedUri = pickedPhotoUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                    val parsedUri = pickedPhotoUriStr?.let { runCatching { it.toUri() }.getOrNull() }
                                     onContinueLocal(localName.ifBlank { "Profilo Locale" }, selectedPreset, parsedUri)
                                 },
                                 enabled = !busy,

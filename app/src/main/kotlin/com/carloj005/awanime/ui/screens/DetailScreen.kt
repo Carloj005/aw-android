@@ -1,7 +1,7 @@
 package com.carloj005.awanime.ui.screens
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +56,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -121,13 +122,13 @@ fun DetailScreen(
     onSwitchLanguage: (Boolean) -> Unit,
     onPlayEpisode: (AnimeItem, List<EpisodeItem>, Int) -> Unit,
     onDownloadEpisode: (AnimeItem, EpisodeItem) -> Unit,
+    modifier: Modifier = Modifier,
     onSetTrackerStatus: (AnimeItem, TrackerStatus?, List<EpisodeItem>) -> Unit = { _, _, _ -> },
     onSaveTrackerMetadata: (AnimeItem, Int?, Int, String) -> Unit = { _, _, _, _ -> },
     onToggleEpisodeWatched: (AnimeItem, EpisodeItem, Boolean, List<EpisodeItem>) -> Unit = { _, _, _, _ -> },
     onMarkEpisodesWatchedUpTo: (AnimeItem, List<EpisodeItem>, Int) -> Unit = { _, _, _ -> },
     onMarkAllSeasonWatched: (AnimeItem, List<EpisodeItem>) -> Unit = { _, _ -> },
     onClearWatchedEpisodes: (AnimeItem) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val anime = state.anime ?: return
     val context = LocalContext.current
@@ -315,9 +316,9 @@ fun DetailScreen(
                             contentDescription = anime.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .width(110.dp)
-                                .height(160.dp)
-                                .clip(RoundedCornerShape(18.dp))
+                                .width(104.dp)
+                                .height(150.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(cs.surfaceContainerHigh),
                         )
                         Spacer(Modifier.width(14.dp))
@@ -325,51 +326,35 @@ fun DetailScreen(
                             Text(
                                 text = anime.title,
                                 color = cs.onBackground,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.titleLarge,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
-                                lineHeight = 23.sp,
                             )
-                            Spacer(Modifier.height(8.dp))
-                            FlowRow(
+                            Spacer(Modifier.height(6.dp))
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 BadgePill(
-                                    text = if (anime.isDub) "ITA" else anime.audioLabel.uppercase(),
-                                    backgroundColor = if (anime.isDub) BadgeItaCoral else BadgeSubBlue,
+                                    text = if (anime.isDub) "ITA" else "SUB",
+                                    backgroundColor = if (anime.isDub) BadgeItaCoral else Color(0xAD000000),
                                 )
-                                BadgePill(
-                                    text = anime.type,
-                                    backgroundColor = cs.surfaceContainerHigh,
-                                    contentColor = cs.onSurface,
-                                )
-                                BadgePill(
-                                    text = anime.status,
-                                    backgroundColor = cs.secondaryContainer,
-                                    contentColor = cs.onSecondaryContainer,
-                                )
-                                anime.score?.let { sc ->
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(cs.surfaceContainerHigh)
-                                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Star,
-                                            contentDescription = null,
-                                            tint = StarAmber,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                        Spacer(Modifier.width(2.dp))
-                                        Text(sc, color = cs.onSurface, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                    }
+                                val topMeta = buildList {
+                                    if (anime.type.isNotBlank()) add(anime.type)
+                                    if (anime.status.isNotBlank()) add(anime.status)
+                                    anime.score?.takeIf { it.isNotBlank() }?.let { add("★ $it") }
+                                }.joinToString(" • ")
+                                if (topMeta.isNotBlank()) {
+                                    Text(
+                                        text = topMeta,
+                                        color = cs.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             val metaLine = buildList {
                                 if (anime.season.isNotBlank() && anime.year != null) add("${anime.season} ${anime.year}")
                                 else anime.year?.let { add(it.toString()) }
@@ -380,7 +365,7 @@ fun DetailScreen(
                                 Text(
                                     text = metaLine,
                                     color = cs.onSurfaceVariant,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -390,69 +375,114 @@ fun DetailScreen(
                 }
             }
 
-            // Switch lingua SUB / ITA + CTA Guarda/Riprendi
+            // Switch lingua SUB / ITA + Unified Action Row (Guarda/Riprendi + Tracker)
             item {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     if (anime.hasSubVariant && anime.hasDubVariant) {
                         SingleChoiceSegmentedButtonRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 12.dp),
+                                .padding(bottom = 10.dp),
                         ) {
                             SegmentedButton(
                                 selected = !anime.isDub,
                                 onClick = { onSwitchLanguage(false) },
                                 shape = SegmentedButtonDefaults.itemShape(0, 2),
                             ) {
-                                Text("SUB ITA (Originale)", fontWeight = FontWeight.SemiBold)
+                                Text("SUB ITA", style = MaterialTheme.typography.labelLarge)
                             }
                             SegmentedButton(
                                 selected = anime.isDub,
                                 onClick = { onSwitchLanguage(true) },
                                 shape = SegmentedButtonDefaults.itemShape(1, 2),
                             ) {
-                                Text("Doppiato ITA", fontWeight = FontWeight.SemiBold)
+                                Text("Doppiato ITA", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
 
-                    if (resumeTarget != null) {
-                        Button(
-                            onClick = { onPlayEpisode(anime, state.episodes, resumeTarget.episodeIndex) },
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (resumeTarget != null) {
+                            Button(
+                                onClick = { onPlayEpisode(anime, state.episodes, resumeTarget.episodeIndex) },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = resumeTarget.detailCtaLabel(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        val ratingSuffix = historyEntry?.userRating?.let { " • ★$it" }.orEmpty()
+                        val trackerLabel = if (effectiveStatus != null) {
+                            "${effectiveStatus.label}$ratingSuffix"
+                        } else {
+                            "Aggiungi"
+                        }
+                        FilledTonalButton(
+                            onClick = { showTrackerSheet = true },
                             shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp),
+                                .then(if (resumeTarget == null) Modifier.fillMaxWidth() else Modifier)
+                                .height(48.dp),
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(resumeTarget.detailCtaLabel(), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Icon(
+                                imageVector = if (effectiveStatus != null) Icons.Rounded.CheckCircle else Icons.Rounded.BookmarkAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = trackerLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-
-                    DetailTrackerCard(
-                        status = effectiveStatus,
-                        userRating = historyEntry?.userRating,
-                        rewatchCount = historyEntry?.rewatchCount ?: 0,
-                        personalNote = historyEntry?.personalNote.orEmpty(),
-                        watchedCount = watchedInSeasonCount,
-                        totalEpisodes = state.episodes.size,
-                        onClick = { showTrackerSheet = true },
-                    )
+                    val noteText = historyEntry?.personalNote.orEmpty()
+                    val rwCount = historyEntry?.rewatchCount ?: 0
+                    if (noteText.isNotBlank() || rwCount > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        val caption = buildList {
+                            if (rwCount > 0) add("Rewatch ×$rwCount")
+                            if (noteText.isNotBlank()) add("\"$noteText\"")
+                        }.joinToString(" • ")
+                        Text(
+                            text = caption,
+                            color = cs.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontStyle = FontStyle.Italic,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTrackerSheet = true }
+                                .padding(horizontal = 2.dp),
+                        )
+                    }
                 }
             }
 
-            // Card Prossima Stagione (se presente in relatedAnimes!)
-            state.nextSeason?.let { next ->
+            // Card Prossima Stagione (visibile come callout solo a stagione completata; sempre in Stagioni & Correlati)
+            state.nextSeason?.takeIf { historyEntry?.isCaughtUp == true }?.let { next ->
                 item {
-                    val finishedCurrent = historyEntry?.isCaughtUp == true
-                    val containerColor = if (finishedCurrent) cs.primaryContainer else cs.secondaryContainer
-                    val contentColor = if (finishedCurrent) cs.onPrimaryContainer else cs.onSecondaryContainer
                     Card(
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(containerColor = containerColor),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = cs.primaryContainer),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -469,9 +499,9 @@ fun DetailScreen(
                                 contentDescription = next.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .width(54.dp)
-                                    .height(76.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .width(48.dp)
+                                    .height(68.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(cs.surfaceContainerHigh),
                             )
                             Spacer(Modifier.width(12.dp))
@@ -480,176 +510,151 @@ fun DetailScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = null,
-                                        tint = contentColor,
+                                        tint = cs.onPrimaryContainer,
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = if (finishedCurrent) {
-                                            "Stagione completata! Prosegui con:"
-                                        } else {
-                                            "Prossima stagione disponibile"
-                                        },
-                                        color = contentColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.ExtraBold,
+                                        text = "Stagione completata! Prosegui con:",
+                                        color = cs.onPrimaryContainer,
+                                        style = MaterialTheme.typography.labelMedium,
                                     )
                                 }
-                                Spacer(Modifier.height(3.dp))
+                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = next.title,
-                                    color = contentColor,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onPrimaryContainer,
+                                    style = MaterialTheme.typography.titleSmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                )
-                                val nextMeta = buildList {
-                                    next.year?.let { add(it.toString()) }
-                                    add(next.status)
-                                    if (next.releasedEpisodes > 0) add("${next.releasedEpisodes} ep")
-                                }.joinToString(" • ")
-                                Text(
-                                    text = nextMeta,
-                                    color = contentColor.copy(alpha = 0.85f),
-                                    fontSize = 11.sp,
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                 contentDescription = "Apri prossima stagione",
-                                tint = contentColor,
+                                tint = cs.onPrimaryContainer,
                             )
                         }
                     }
                 }
             }
 
-            // Generi, Trama & Link Esterni (Suite TV / AniList / MyAnimeList)
+            // Generi, Trama & Link Esterni (senza card pesante esterna; chip esterni uniformi)
             item {
                 val hasSuiteTvApp = remember(context) { SuiteTvIntegration.isSuiteTvInstalled(context) }
-                Card(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        if (anime.genres.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(bottom = if (anime.plot.isNotBlank()) 10.dp else 0.dp),
-                            ) {
-                                anime.genres.forEach { genre ->
-                                    BadgePill(
-                                        text = genre,
-                                        backgroundColor = cs.surfaceContainerHigh,
-                                        contentColor = cs.onSurfaceVariant,
-                                    )
-                                }
+                    if (anime.genres.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(bottom = if (anime.plot.isNotBlank()) 10.dp else 4.dp),
+                        ) {
+                            items(anime.genres) { genre ->
+                                BadgePill(
+                                    text = genre,
+                                    backgroundColor = cs.surfaceContainerHigh,
+                                    contentColor = cs.onSurfaceVariant,
+                                )
                             }
                         }
+                    }
 
-                        if (anime.plot.isNotBlank()) {
-                            Text(
-                                text = anime.plot,
-                                color = cs.onSurfaceVariant,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                maxLines = if (plotExpanded) Int.MAX_VALUE else 4,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { plotExpanded = !plotExpanded },
-                            )
-                            Text(
-                                text = if (plotExpanded) "Mostra meno" else "Leggi tutta la trama",
-                                color = cs.primary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .padding(top = 6.dp)
-                                    .clickable { plotExpanded = !plotExpanded },
-                            )
-                        }
+                    if (anime.plot.isNotBlank()) {
+                        Text(
+                            text = anime.plot,
+                            color = cs.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = if (plotExpanded) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { plotExpanded = !plotExpanded },
+                        )
+                        Text(
+                            text = if (plotExpanded) "Mostra meno" else "Leggi tutta la trama",
+                            color = cs.primary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clickable { plotExpanded = !plotExpanded },
+                        )
+                    }
 
-                        if (anime.genres.isNotEmpty() || anime.plot.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
-                        }
+                    Spacer(Modifier.height(8.dp))
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AssistChip(
+                            onClick = { onOpenSuiteTv(anime) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Tv,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (hasSuiteTvApp) "Suite TV" else "Suite TV Web",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            },
+                            shape = CircleShape,
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = cs.surfaceContainer,
+                                labelColor = cs.onSurface,
+                                trailingIconContentColor = cs.onSurfaceVariant,
+                            ),
+                            border = null,
+                        )
+                        if (anime.anilistId > 0) {
                             AssistChip(
-                                onClick = { onOpenSuiteTv(anime) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Rounded.Tv,
-                                        contentDescription = null,
-                                        tint = cs.onPrimaryContainer,
-                                        modifier = Modifier.size(15.dp),
-                                    )
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, "https://anilist.co/anime/${anime.anilistId}".toUri())
+                                        )
+                                    }
                                 },
-                                label = {
-                                    Text(
-                                        text = if (hasSuiteTvApp) "Traccia su Suite TV" else "Suite TV",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                },
+                                label = { Text("AniList", style = MaterialTheme.typography.labelMedium) },
                                 trailingIcon = {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                    )
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp))
                                 },
                                 shape = CircleShape,
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = cs.primaryContainer,
-                                    labelColor = cs.onPrimaryContainer,
-                                    trailingIconContentColor = cs.onPrimaryContainer,
-                                ),
+                                colors = AssistChipDefaults.assistChipColors(containerColor = cs.surfaceContainer),
                                 border = null,
                             )
-                            if (anime.anilistId > 0) {
-                                AssistChip(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://anilist.co/anime/${anime.anilistId}"))
-                                            )
-                                        }
-                                    },
-                                    label = { Text("AniList", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                    trailingIcon = {
-                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    },
-                                    shape = CircleShape,
-                                    colors = AssistChipDefaults.assistChipColors(containerColor = cs.surfaceContainerHigh),
-                                    border = null,
-                                )
-                            }
-                            if (anime.malId > 0) {
-                                AssistChip(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://myanimelist.net/anime/${anime.malId}"))
-                                            )
-                                        }
-                                    },
-                                    label = { Text("MyAnimeList", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                    trailingIcon = {
-                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    },
-                                    shape = CircleShape,
-                                    colors = AssistChipDefaults.assistChipColors(containerColor = cs.surfaceContainerHigh),
-                                    border = null,
-                                )
-                            }
+                        }
+                        if (anime.malId > 0) {
+                            AssistChip(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, "https://myanimelist.net/anime/${anime.malId}".toUri())
+                                        )
+                                    }
+                                },
+                                label = { Text("MyAnimeList", style = MaterialTheme.typography.labelMedium) },
+                                trailingIcon = {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp))
+                                },
+                                shape = CircleShape,
+                                colors = AssistChipDefaults.assistChipColors(containerColor = cs.surfaceContainer),
+                                border = null,
+                            )
                         }
                     }
                 }
@@ -885,136 +890,6 @@ fun DetailScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DetailTrackerCard(
-    status: TrackerStatus?,
-    userRating: Int?,
-    rewatchCount: Int,
-    personalNote: String,
-    watchedCount: Int,
-    totalEpisodes: Int,
-    onClick: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (status != null) cs.primaryContainer else cs.surfaceContainerHigh)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (status != null) Icons.Rounded.CheckCircle else Icons.Rounded.BookmarkAdd,
-                            contentDescription = null,
-                            tint = if (status != null) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = status?.label ?: "Aggiungi al Tracker",
-                            color = if (status != null) cs.onPrimaryContainer else cs.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (userRating != null) StarAmber.copy(alpha = 0.18f) else cs.surfaceContainerHigh)
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Rounded.Star,
-                            contentDescription = null,
-                            tint = if (userRating != null) StarAmber else cs.onSurfaceVariant,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = if (userRating != null) "$userRating/10" else "Vota",
-                            color = cs.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-
-                    if (rewatchCount > 0) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(cs.tertiaryContainer)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.Repeat,
-                                contentDescription = null,
-                                tint = cs.onTertiaryContainer,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "×$rewatchCount",
-                                color = cs.onTertiaryContainer,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-
-                    if (totalEpisodes > 0 && watchedCount > 0) {
-                        BadgePill(
-                            text = "$watchedCount/$totalEpisodes ep",
-                            backgroundColor = BadgeGreen.copy(alpha = 0.16f),
-                            contentColor = BadgeGreen,
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = "Modifica tracker",
-                    tint = cs.primary,
-                    modifier = Modifier
-                        .padding(start = 8.dp)
-                        .size(18.dp),
-                )
-            }
-            if (personalNote.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "\"$personalNote\"",
-                    color = cs.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    fontStyle = FontStyle.Italic,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun EpisodeRow(
     episode: EpisodeItem,
@@ -1030,24 +905,24 @@ private fun EpisodeRow(
     val isWatched = progress?.completed == true
 
     Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 3.dp)
             .clickable(onClick = onPlay),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isWatched) BadgeGreen.copy(alpha = 0.18f)
+                            if (isWatched) BadgeGreen.copy(alpha = 0.16f)
                             else cs.surfaceContainerHigh
                         )
                         .clickable(onClick = onToggleWatched),
@@ -1058,27 +933,26 @@ private fun EpisodeRow(
                             Icons.Rounded.CheckCircle,
                             contentDescription = "Segna episodio come non visto",
                             tint = BadgeGreen,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     } else {
-                        Icon(
-                            Icons.Rounded.RadioButtonUnchecked,
-                            contentDescription = "Segna episodio come visto",
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
+                        Text(
+                            text = episode.number,
+                            color = cs.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
                         )
                     }
                 }
 
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "Episodio ${episode.number}",
                             color = cs.onSurface,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleSmall,
                         )
                         if (episode.isFiller) {
                             Spacer(Modifier.width(6.dp))
@@ -1092,17 +966,17 @@ private fun EpisodeRow(
                     val subtitle = buildList {
                         if (episode.runtimeSeconds > 0) add("${episode.runtimeSeconds / 60} min")
                         if (progress != null && !progress.completed && progress.positionMs > 0L) {
-                            add("Riprendi da ${formatTimeMs(progress.positionMs)}")
+                            add("Riprendi ${formatTimeMs(progress.positionMs)}")
                         } else if (isWatched) {
                             add("Visto")
                         }
                         if (downloadEntry?.status == DownloadStatus.COMPLETED) {
-                            add("Offline pronto")
+                            add("Offline")
                         }
                     }.joinToString(" • ")
 
                     if (subtitle.isNotBlank()) {
-                        Text(text = subtitle, color = cs.onSurfaceVariant, fontSize = 12.sp)
+                        Text(text = subtitle, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
 
@@ -1113,31 +987,32 @@ private fun EpisodeRow(
                             contentDescription = "Scaricato offline",
                             tint = BadgeGreen,
                             modifier = Modifier
-                                .padding(8.dp)
-                                .size(22.dp),
+                                .padding(6.dp)
+                                .size(20.dp),
                         )
                     }
 
                     DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {
                         Box(
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier.size(34.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(
                                 progress = { downloadEntry.progressFraction.coerceAtLeast(0.08f) },
                                 color = cs.primary,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
 
                     else -> {
-                        IconButton(onClick = onDownload) {
+                        IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
                             Icon(
                                 Icons.Rounded.Download,
                                 contentDescription = "Scarica episodio",
                                 tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
@@ -1146,13 +1021,13 @@ private fun EpisodeRow(
                 Box {
                     IconButton(
                         onClick = { rowMenuOpen = true },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
                             Icons.Rounded.MoreVert,
                             contentDescription = "Opzioni episodio",
                             tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     DropdownMenu(
@@ -1181,12 +1056,12 @@ private fun EpisodeRow(
             }
 
             if (progress != null && progress.fraction > 0f && !progress.completed) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(5.dp))
                 LinearProgressIndicator(
                     progress = { progress.fraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
+                        .height(3.dp)
                         .clip(CircleShape),
                     color = cs.primary,
                     trackColor = cs.surfaceContainerHigh,

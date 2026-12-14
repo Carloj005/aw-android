@@ -61,8 +61,8 @@ import kotlinx.coroutines.delay
 fun BadgePill(
     text: String,
     backgroundColor: Color,
-    contentColor: Color = Color.White,
     modifier: Modifier = Modifier,
+    contentColor: Color = Color.White,
 ) {
     Box(
         modifier = modifier
@@ -73,8 +73,7 @@ fun BadgePill(
         Text(
             text = text,
             color = contentColor,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
         )
     }
@@ -106,11 +105,11 @@ fun HeroCarouselSection(
             pageSpacing = 12.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(230.dp),
+                .height(216.dp),
         ) { page ->
             val anime = animes[page]
             Card(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                 modifier = Modifier
                     .fillMaxSize()
@@ -129,9 +128,9 @@ fun HeroCarouselSection(
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0x22000000),
-                                        Color(0x66000000),
-                                        Color(0xEE0B0D14),
+                                        Color(0x1A000000),
+                                        Color(0x55000000),
+                                        Color(0xE80A0C12),
                                     ),
                                 )
                             ),
@@ -139,109 +138,87 @@ fun HeroCarouselSection(
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(14.dp),
                     ) {
-                        BadgePill(
-                            text = "IN EVIDENZA",
-                            backgroundColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        if (anime.hasDubVariant) {
+                        if (anime.hasDubVariant || anime.isDub) {
                             BadgePill(text = "ITA", backgroundColor = BadgeItaCoral)
                         }
-                        anime.score?.let { sc ->
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0xAA000000))
-                                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Rounded.Star, contentDescription = null, tint = StarAmber, modifier = Modifier.size(12.dp))
-                                Spacer(Modifier.width(2.dp))
-                                Text(sc, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
+                        val metaLine = buildList {
+                            add(anime.type)
+                            anime.year?.let { add(it.toString()) }
+                            anime.score?.let { add("★ $it") }
+                        }.joinToString(" • ")
+                        if (metaLine.isNotBlank()) {
+                            BadgePill(
+                                text = metaLine,
+                                backgroundColor = Color(0x99000000),
+                                contentColor = Color.White,
+                            )
                         }
                     }
 
-                    Column(
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .padding(16.dp),
                     ) {
-                        Text(
-                            text = anime.title,
-                            color = Color.White,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            lineHeight = 23.sp,
-                        )
-                        if (anime.plot.isNotBlank()) {
-                            Spacer(Modifier.height(4.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = anime.plot,
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 12.sp,
+                                text = anime.title,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleLarge,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                lineHeight = 16.sp,
                             )
+                            if (anime.plot.isNotBlank()) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = anime.plot,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onWatchNow(anime) },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                modifier = Modifier.height(36.dp),
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Guarda", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                            FilledTonalButton(
-                                onClick = { onOpenDetail(anime) },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = Color.White.copy(alpha = 0.18f),
-                                    contentColor = Color.White,
-                                ),
-                                modifier = Modifier.height(36.dp),
-                            ) {
-                                Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Dettagli", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                        Button(
+                            onClick = { onWatchNow(anime) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp),
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Guarda", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
             }
         }
 
-        // Indicatori pill animati
         if (animes.size > 1) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp),
+                    .padding(top = 8.dp),
             ) {
                 repeat(animes.size) { index ->
                     val active = pagerState.currentPage == index
                     Box(
                         modifier = Modifier
-                            .height(6.dp)
-                            .width(if (active) 22.dp else 6.dp)
+                            .height(5.dp)
+                            .width(if (active) 20.dp else 5.dp)
                             .clip(CircleShape)
                             .background(
                                 if (active) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
                             ),
                     )
                 }
@@ -257,116 +234,85 @@ fun AnimePosterCard(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    Card(
+    Column(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
-        Column {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.70f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(cs.surfaceContainerHigh),
+        ) {
+            AsyncImage(
+                model = anime.displayImageUrl,
+                contentDescription = anime.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.70f)
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .background(cs.surfaceContainerHigh),
-            ) {
-                AsyncImage(
-                    model = anime.displayImageUrl,
-                    contentDescription = anime.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(72.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color(0xD9000000)),
-                            )
-                        ),
-                )
-
-                BadgePill(
-                    text = if (anime.isDub) "ITA" else "SUB",
-                    backgroundColor = if (anime.isDub) BadgeItaCoral else BadgeSubBlue,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp),
-                )
-
-                anime.score?.let { score ->
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xB8000000))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = null,
-                            tint = StarAmber,
-                            modifier = Modifier.size(11.dp),
+                    .height(52.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xCC000000)),
                         )
-                        Spacer(Modifier.width(2.dp))
-                        Text(
-                            text = score,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
+                    ),
+            )
 
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val epLabel = when {
-                        !anime.latestEpisodeNum.isNullOrBlank() -> "Ep. ${anime.latestEpisodeNum}"
-                        anime.releasedEpisodes > 0 -> "${anime.releasedEpisodes} ep"
-                        else -> anime.type
-                    }
-                    BadgePill(
-                        text = epLabel,
-                        backgroundColor = cs.primaryContainer,
-                        contentColor = cs.onPrimaryContainer,
-                    )
-                    anime.year?.let { yr ->
-                        Text(
-                            text = yr.toString(),
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-
-            Text(
-                text = anime.title,
-                color = cs.onSurface,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 17.sp,
+            BadgePill(
+                text = if (anime.isDub) "ITA" else "SUB",
+                backgroundColor = if (anime.isDub) BadgeItaCoral else Color(0xAD000000),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .align(Alignment.TopStart)
+                    .padding(7.dp),
+            )
+
+            val epLabel = when {
+                !anime.latestEpisodeNum.isNullOrBlank() -> "Ep. ${anime.latestEpisodeNum}"
+                anime.releasedEpisodes > 0 -> "${anime.releasedEpisodes} ep"
+                else -> anime.type
+            }
+            BadgePill(
+                text = epLabel,
+                backgroundColor = Color(0xB8000000),
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(7.dp),
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = anime.title,
+            color = cs.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+
+        val subtitleParts = buildList {
+            anime.score?.takeIf { it.isNotBlank() }?.let { add("★ $it") }
+            anime.year?.let { add(it.toString()) }
+            if (isEmpty() && anime.type.isNotBlank()) add(anime.type)
+        }
+        if (subtitleParts.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitleParts.joinToString(" • "),
+                color = cs.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp),
             )
         }
     }
@@ -377,22 +323,22 @@ fun ContinueWatchingCard(
     entry: WatchHistoryEntry,
     onResume: () -> Unit,
     onOpenDetail: () -> Unit,
-    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onDismiss: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     Card(
         modifier = modifier
-            .width(230.dp)
+            .width(232.dp)
             .clickable(onClick = onResume),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(126.dp)
+                    .height(124.dp)
                     .background(cs.surfaceContainerHigh),
             ) {
                 AsyncImage(
@@ -406,33 +352,17 @@ fun ContinueWatchingCard(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color(0x28000000), Color(0xCC000000)),
+                                colors = listOf(Color(0x1A000000), Color(0xCC000000)),
                             )
                         ),
                 )
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(cs.primary.copy(alpha = 0.94f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Riprendi",
-                        tint = cs.onPrimary,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-
                 BadgePill(
                     text = if (entry.anime.isDub) "ITA" else "SUB",
-                    backgroundColor = if (entry.anime.isDub) BadgeItaCoral else BadgeSubBlue,
+                    backgroundColor = if (entry.anime.isDub) BadgeItaCoral else Color(0xAD000000),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(10.dp),
+                        .padding(8.dp),
                 )
 
                 if (onDismiss != null) {
@@ -450,7 +380,7 @@ fun ContinueWatchingCard(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Rimuovi da Continua a guardare",
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                 }
@@ -469,21 +399,36 @@ fun ContinueWatchingCard(
                     else -> Color(0xCC000000)
                 }
                 val statusFg = if (entry.hasFreshNewEpisode) cs.onPrimary else Color.White
-                BadgePill(
-                    text = statusText,
-                    backgroundColor = statusBg,
-                    contentColor = statusFg,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 10.dp),
-                )
+                        .padding(start = 8.dp, bottom = 9.dp)
+                        .clip(CircleShape)
+                        .background(statusBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = statusFg,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = statusText,
+                        color = statusFg,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
 
                 LinearProgressIndicator(
                     progress = { if (entry.hasFreshNewEpisode) 0f else entry.progressFraction },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(4.dp),
+                        .height(3.dp),
                     color = if (entry.completed) BadgeGreen else cs.primary,
                     trackColor = Color.White.copy(alpha = 0.25f),
                 )
@@ -493,18 +438,31 @@ fun ContinueWatchingCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onOpenDetail)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = entry.anime.title,
                     color = cs.onSurface,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenDetail),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Dettagli anime",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
@@ -539,8 +497,8 @@ fun ErrorRetryBox(
 
 @Composable
 fun LoadingPlaceholderBox(
-    text: String = "Caricamento...",
     modifier: Modifier = Modifier,
+    text: String = "Caricamento...",
 ) {
     Box(
         modifier = modifier

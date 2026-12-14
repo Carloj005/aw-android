@@ -139,7 +139,7 @@ fun ProfileAvatarView(
             else -> {
                 val pathOnly = rawUrl.substringBefore('?')
                 val f = File(pathOnly)
-                if (f.exists()) rawUrl else null
+                if (f.exists()) f else null
             }
         }
     }
@@ -565,10 +565,12 @@ fun ProfileDnaAndBadgesCard(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     modifier: Modifier = Modifier,
+    collapsible: Boolean = true,
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpanded = if (collapsible) expanded else true
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -610,8 +612,8 @@ fun ProfileDnaAndBadgesCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleExpanded)
-                    .padding(top = 6.dp, bottom = 2.dp),
+                    .then(if (collapsible) Modifier.clickable(onClick = onToggleExpanded) else Modifier)
+                    .padding(top = 8.dp, bottom = 2.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -630,15 +632,17 @@ fun ProfileDnaAndBadgesCard(
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "Comprimi" else "Espandi",
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (collapsible) {
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (isExpanded) "Comprimi" else "Espandi",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
 
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(visible = isExpanded) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(top = 10.dp),

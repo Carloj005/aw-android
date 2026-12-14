@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -112,7 +112,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private fun buildMediaItem(candidate: StreamCandidate): MediaItem {
-    val builder = MediaItem.Builder().setUri(Uri.parse(candidate.url))
+    val builder = MediaItem.Builder().setUri(candidate.url.toUri())
     if (candidate.isHls) {
         builder.setMimeType(MimeTypes.APPLICATION_M3U8)
     }

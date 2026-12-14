@@ -1,14 +1,15 @@
 package com.carloj005.awanime.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,8 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Email
@@ -34,8 +33,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -93,8 +90,9 @@ fun formatSyncTimeLabel(timestampMs: Long): String {
     return SimpleDateFormat(pattern, Locale.ITALIAN).format(Date(timestampMs))
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountCloudSyncCard(
+fun AccountCloudSyncSettingsRow(
     cloudState: CloudAccountUiState,
     autoSyncEnabled: Boolean,
     onSignInGoogle: () -> Unit,
@@ -111,6 +109,7 @@ fun AccountCloudSyncCard(
 ) {
     val cs = MaterialTheme.colorScheme
     var showEmailDialog by rememberSaveable { mutableStateOf(false) }
+    var showManageSheet by rememberSaveable { mutableStateOf(false) }
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     val busy = cloudState.isAuthenticating || cloudState.isSyncing
 
@@ -135,6 +134,25 @@ fun AccountCloudSyncCard(
         )
     }
 
+    if (showManageSheet && cloudState.user != null) {
+        AccountManageBottomSheet(
+            cloudState = cloudState,
+            autoSyncEnabled = autoSyncEnabled,
+            busy = busy,
+            onDismiss = { showManageSheet = false },
+            onSyncNow = onSyncNow,
+            onToggleAutoSync = onToggleAutoSync,
+            onSignOut = {
+                showManageSheet = false
+                onSignOut()
+            },
+            onOpenDeleteDialog = {
+                showManageSheet = false
+                showDeleteDialog = true
+            },
+        )
+    }
+
     if (showDeleteDialog && cloudState.user != null) {
         DeleteCloudDataDialog(
             isBusy = busy,
@@ -150,84 +168,83 @@ fun AccountCloudSyncCard(
         )
     }
 
-    Card(
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        modifier = modifier.fillMaxWidth(),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        if (!cloudState.isConfigured) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = if (cloudState.user != null) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                    imageVector = Icons.Rounded.CloudSync,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Cloud Sync", color = cs.onSurface, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Non configurato in questa build locale. I dati restano salvati sul dispositivo.",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            return
+        }
+
+        val user = cloudState.user
+        if (user == null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.CloudSync,
                     contentDescription = null,
                     tint = cs.primary,
                     modifier = Modifier.size(22.dp),
                 )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Account & Cloud Sync",
-                    color = cs.primary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.weight(1f),
-                )
-                if (cloudState.user != null) {
-                    BadgePill(
-                        text = cloudState.user.providerLabel,
-                        backgroundColor = cs.primaryContainer,
-                        contentColor = cs.onPrimaryContainer,
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Cloud Sync", color = cs.onSurface, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Sincronizza libreria, voti e profilo tra i tuoi dispositivi",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
 
-            if (!cloudState.isConfigured) {
-                Text(
-                    text = "Cloud Sync non configurato in questa build locale. Tutti i tuoi dati (Tracker, Cronologia, Voti, Preferiti) restano salvati in locale sul dispositivo.",
-                    color = cs.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-                return@Column
+            cloudState.errorMessage?.let { err ->
+                CloudErrorBanner(message = err)
             }
 
-            val user = cloudState.user
-            if (user == null) {
-                Text(
-                    text = "Sincronizza Tracker, Cronologia, Voti, Note, Preferiti e Notifiche tra i tuoi dispositivi. Gratuito, privato e facoltativo: i dati restano sempre salvati anche in locale.",
-                    color = cs.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-
-                cloudState.errorMessage?.let { err ->
-                    Spacer(Modifier.height(10.dp))
-                    CloudErrorBanner(message = err)
-                }
-
-                Spacer(Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 if (cloudState.hasGoogleSignInConfig) {
                     Button(
                         onClick = onSignInGoogle,
                         enabled = !busy,
                         shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         if (cloudState.isAuthenticating) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                                 strokeWidth = 2.dp,
                                 color = cs.onPrimary,
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Accesso in corso...", fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Accesso...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         } else {
-                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Continua con Google", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Google", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
                 FilledTonalButton(
                     onClick = {
@@ -236,244 +253,253 @@ fun AccountCloudSyncCard(
                     },
                     enabled = !busy,
                     shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Accedi o Registrati con Email", fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Email", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (!user.photoUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = user.photoUrl,
-                            contentDescription = user.displayName ?: user.email,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(cs.primaryContainer),
-                        )
-                    } else {
-                        val initial = (user.displayName ?: user.email ?: "A")
-                            .trim()
-                            .firstOrNull()
-                            ?.uppercaseChar()
-                            ?.toString()
-                            ?: "A"
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(cs.primaryContainer),
-                        ) {
-                            Text(
-                                text = initial,
-                                color = cs.onPrimaryContainer,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (!user.photoUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = user.photoUrl,
+                        contentDescription = user.displayName ?: user.email,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(cs.primaryContainer),
+                    )
+                } else {
+                    val initial = (user.displayName ?: user.email ?: "A")
+                        .trim()
+                        .firstOrNull()
+                        ?.uppercaseChar()
+                        ?.toString()
+                        ?: "A"
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(cs.primaryContainer),
+                    ) {
                         Text(
-                            text = user.displayName ?: user.email ?: "Account AW Anime",
-                            color = cs.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!user.email.isNullOrBlank() && user.email != user.displayName) {
-                            Text(
-                                text = user.email,
-                                color = cs.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        val statusLine = when {
-                            cloudState.isSyncing -> "Sincronizzazione in corso..."
-                            cloudState.lastSyncedAtMs > 0L -> "Ultimo sync: ${formatSyncTimeLabel(cloudState.lastSyncedAtMs)}"
-                            else -> "Pronto per la sincronizzazione"
-                        }
-                        Text(
-                            text = statusLine,
-                            color = if (cloudState.isSyncing) cs.primary else BadgeGreen,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = initial,
+                            color = cs.onPrimaryContainer,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
                         )
                     }
                 }
-
-                cloudState.lastSyncSummary?.let { summary ->
-                    Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = summary,
-                        color = cs.onSurfaceVariant,
-                        fontSize = 11.sp,
+                        text = user.displayName ?: user.email ?: "Account AW Anime",
+                        color = cs.onSurface,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val statusLine = when {
+                        cloudState.isSyncing -> "Sincronizzazione in corso..."
+                        cloudState.lastSyncedAtMs > 0L -> "Ultimo sync: ${formatSyncTimeLabel(cloudState.lastSyncedAtMs)}"
+                        else -> "${user.providerLabel} • Pronto"
+                    }
+                    Text(
+                        text = statusLine,
+                        color = if (cloudState.isSyncing) cs.primary else BadgeGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
 
-                cloudState.errorMessage?.let { err ->
-                    Spacer(Modifier.height(10.dp))
-                    CloudErrorBanner(message = err)
-                }
+            cloudState.errorMessage?.let { err ->
+                CloudErrorBanner(message = err)
+            }
 
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Sincronizzazione automatica",
-                            color = cs.onSurface,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Aggiorna il cloud in automatico dopo modifiche al Tracker, preferiti o fine episodio",
-                            color = cs.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = autoSyncEnabled,
-                        onCheckedChange = onToggleAutoSync,
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(
-                        onClick = onSyncNow,
-                        enabled = !busy,
-                        shape = CircleShape,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        if (cloudState.isSyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (cloudState.isSyncing) "Sync..." else "Sincronizza ora",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        enabled = !busy,
-                        shape = CircleShape,
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.Logout,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Esci", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                Spacer(Modifier.height(6.dp))
-                TextButton(
-                    onClick = { showDeleteDialog = true },
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                FilledTonalButton(
+                    onClick = onSyncNow,
                     enabled = !busy,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        Icons.Rounded.DeleteForever,
-                        contentDescription = null,
-                        tint = cs.error,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
+                    if (cloudState.isSyncing) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Elimina dati cloud o account...",
-                        color = cs.error,
+                        text = if (cloudState.isSyncing) "Sync..." else "Sincronizza",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
+                OutlinedButton(
+                    onClick = { showManageSheet = true },
+                    enabled = !busy,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Gestisci", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryCloudSyncPill(
+private fun AccountManageBottomSheet(
     cloudState: CloudAccountUiState,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+    autoSyncEnabled: Boolean,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSyncNow: () -> Unit,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onSignOut: () -> Unit,
+    onOpenDeleteDialog: () -> Unit,
 ) {
-    if (!cloudState.isConfigured) return
     val cs = MaterialTheme.colorScheme
-    val isSignedIn = cloudState.user != null
-    val hasError = !cloudState.errorMessage.isNullOrBlank() && isSignedIn
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val user = cloudState.user ?: return
 
-    val bg = when {
-        cloudState.isSyncing -> cs.primaryContainer
-        hasError -> cs.errorContainer
-        isSignedIn -> BadgeGreen.copy(alpha = 0.16f)
-        else -> cs.surfaceContainerHigh
-    }
-    val fg = when {
-        cloudState.isSyncing -> cs.onPrimaryContainer
-        hasError -> cs.onErrorContainer
-        isSignedIn -> BadgeGreen
-        else -> cs.onSurfaceVariant
-    }
-    val label = when {
-        cloudState.isSyncing -> "Sync..."
-        hasError -> "Errore"
-        isSignedIn -> "Cloud"
-        else -> "Sync"
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .clip(CircleShape)
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = cs.surfaceContainer,
     ) {
-        if (cloudState.isSyncing) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(13.dp),
-                strokeWidth = 1.8.dp,
-                color = fg,
-            )
-        } else {
-            Icon(
-                imageVector = when {
-                    hasError -> Icons.Rounded.CloudOff
-                    isSignedIn -> Icons.Rounded.CloudDone
-                    else -> Icons.Rounded.CloudQueue
-                },
-                contentDescription = "Stato Cloud Sync",
-                tint = fg,
-                modifier = Modifier.size(15.dp),
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.CloudDone,
+                    contentDescription = null,
+                    tint = cs.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = user.displayName ?: user.email ?: "Account AW Anime",
+                        color = cs.onSurface,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!user.email.isNullOrBlank() && user.email != user.displayName) {
+                        Text(
+                            text = "${user.email} • ${user.providerLabel}",
+                            color = cs.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            cloudState.lastSyncSummary?.let { summary ->
+                Text(
+                    text = summary,
+                    color = cs.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Sincronizzazione automatica",
+                        color = cs.onSurface,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = "Aggiorna il cloud dopo modifiche a libreria, preferiti o episodi",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = autoSyncEnabled, onCheckedChange = onToggleAutoSync)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(
+                    onClick = onSyncNow,
+                    enabled = !busy,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (cloudState.isSyncing) {
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (cloudState.isSyncing) "Sync..." else "Sincronizza ora", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onSignOut,
+                    enabled = !busy,
+                    shape = CircleShape,
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Esci", fontSize = 12.sp)
+                }
+            }
+
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+
+            TextButton(
+                onClick = onOpenDeleteDialog,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    Icons.Rounded.DeleteForever,
+                    contentDescription = null,
+                    tint = cs.error,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Elimina dati cloud o account...",
+                    color = cs.error,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = label,
-            color = fg,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-        )
     }
 }
 
@@ -524,6 +550,7 @@ fun LibraryCloudSyncQuickSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -539,8 +566,7 @@ fun LibraryCloudSyncQuickSheet(
                 Text(
                     text = "Cloud Sync AW Anime",
                     color = cs.onSurface,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.titleMedium,
                 )
             }
 
@@ -549,8 +575,7 @@ fun LibraryCloudSyncQuickSheet(
                 Text(
                     text = "Accedi per sincronizzare automaticamente il tuo Tracker, episodi visti, voti, note e preferiti su tutti i tuoi dispositivi.",
                     color = cs.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    style = MaterialTheme.typography.bodySmall,
                 )
                 cloudState.errorMessage?.let { CloudErrorBanner(it) }
                 if (cloudState.hasGoogleSignInConfig) {
@@ -592,8 +617,7 @@ fun LibraryCloudSyncQuickSheet(
                 Text(
                     text = "${user.displayName ?: user.email ?: "Account"} • ${user.providerLabel}",
                     color = cs.onSurface,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
                     text = if (cloudState.isSyncing) {

@@ -698,7 +698,9 @@ class HistoryRepository(
                     val mergedEps = mergeEpisodeProgressMaps(prev.episodesProgress, inc.episodesProgress)
                     val prevCompleted = prev.episodesProgress.values.count { it.completed }
                     val incCompleted = inc.episodesProgress.values.count { it.completed }
+                    val upgradingUnstartedToWatched = prevCompleted == 0 && prev.progressMs <= 0L && incCompleted > 0
                     val primary = when {
+                        upgradingUnstartedToWatched -> inc
                         inc.updatedAt > prev.updatedAt -> inc
                         prev.updatedAt > inc.updatedAt -> {
                             // Heal partial/truncated imports (e.g. 47/224) when a fuller caught-up import arrives
@@ -708,8 +710,12 @@ class HistoryRepository(
                         else -> prev
                     }
                     val fallbackAnime = if (primary === inc) prev.anime else inc.anime
-                    val shouldHide = inc.hiddenFromContinueWatching ||
-                        (prev.hiddenFromContinueWatching && prev.updatedAt >= inc.updatedAt)
+                    val shouldHide = if (upgradingUnstartedToWatched) {
+                        inc.hiddenFromContinueWatching
+                    } else {
+                        inc.hiddenFromContinueWatching ||
+                            (prev.hiddenFromContinueWatching && prev.updatedAt >= inc.updatedAt)
+                    }
                     val mergedAnime = mergeRichAnimeMetadata(primary.anime, fallbackAnime)
                     val mergedDetectedAt = if (primary.isCaughtUp) {
                         0L
@@ -718,6 +724,7 @@ class HistoryRepository(
                     }
                     val mergedStatusUpdatedAt = maxOf(prev.statusUpdatedAt, inc.statusUpdatedAt)
                     val mergedStatus = when {
+                        upgradingUnstartedToWatched -> inc.trackerStatus
                         inc.statusUpdatedAt > prev.statusUpdatedAt -> inc.trackerStatus
                         prev.statusUpdatedAt > inc.statusUpdatedAt -> prev.trackerStatus
                         primary === inc -> inc.trackerStatus ?: prev.trackerStatus
@@ -761,6 +768,127 @@ class HistoryRepository(
             }
             byKey.values.sortedByDescending { it.updatedAt }
         }
+    }
+
+    /**
+     * Self-heals real-world library discrepancies without data loss:
+     * 1) Merges duplicate SUB+ITA copies of the same AnimeUnity ID when at least one is a synthetic import.
+     * 2) Clamps synthetic excess episode keys on seasons with a recap `.5` episode (e.g. Solo Leveling 13/12).
+     * Returns the set of dropped duplicate `uniqueKey`s so callers can record cloud tombstones.
+     */
+    fun healLibraryDiscrepancies(
+        preferredLanguageById: Map<String, Boolean> = emptyMap(),
+    ): Set<String> {
+        val removedKeys = LinkedHashSet<String>()
+        store.update { current ->
+            if (current.isEmpty()) return@update current
+
+            fun isSyntheticEntry(e: WatchHistoryEntry): Boolean =
+                e.currentVideoId.isBlank() && e.episodesProgress.values.all { it.videoId.isBlank() }
+
+            fun clampSyntheticRecapExcess(e: WatchHistoryEntry): WatchHistoryEntry {
+                if (!isSyntheticEntry(e)) return e
+                val tot = e.anime.totalEpisodes?.takeIf { it > 0 } ?: return e
+                if (e.anime.releasedEpisodes != tot + 1) return e
+                val excessKey = (tot + 1).toString()
+                if ("0" in e.episodesProgress || excessKey !in e.episodesProgress) return e
+                if (!(1..tot).all { it.toString() in e.episodesProgress }) return e
+                val cleanedEps = LinkedHashMap(e.episodesProgress).apply { remove(excessKey) }
+                val nextCur = if (e.currentEpisodeNum.trim() == excessKey) tot.toString() else e.currentEpisodeNum
+                return e.copy(
+                    currentEpisodeNum = nextCur,
+                    completed = true,
+                    isAtLatestEpisode = true,
+                    episodesProgress = cleanedEps,
+                )
+            }
+
+            val byAnimeId = LinkedHashMap<String, MutableList<WatchHistoryEntry>>()
+            for (entry in current) {
+                val gKey = entry.anime.id.takeIf { it.isNotBlank() } ?: entry.uniqueKey
+                byAnimeId.getOrPut(gKey) { mutableListOf() }.add(entry)
+            }
+
+            var changed = false
+            val healed = ArrayList<WatchHistoryEntry>(current.size)
+
+            for ((animeId, group) in byAnimeId) {
+                if (group.size <= 1 || group.none { isSyntheticEntry(it) }) {
+                    for (entry in group) {
+                        val clamped = clampSyntheticRecapExcess(entry)
+                        if (clamped !== entry) changed = true
+                        healed.add(clamped)
+                    }
+                    continue
+                }
+
+                // Merge duplicate SUB + ITA entries sharing the same AnimeUnity ID
+                val preferredDub = preferredLanguageById[animeId]
+                val winner = group.sortedWith(
+                    compareByDescending<WatchHistoryEntry> { !isSyntheticEntry(it) }
+                        .thenByDescending { preferredDub != null && it.anime.isDub == preferredDub }
+                        .thenByDescending { it.anime.anilistId > 0 || it.anime.malId > 0 }
+                        .thenByDescending { it.completedEpisodesCount }
+                        .thenByDescending { it.updatedAt }
+                ).first()
+
+                var mergedEps = winner.episodesProgress
+                var mergedAnime = winner.anime
+                var mergedRating = winner.userRating
+                var mergedRewatch = winner.rewatchCount
+                var mergedNote = winner.personalNote
+                var mergedUpdatedAt = winner.updatedAt
+                var mergedMetaUpdatedAt = winner.metaUpdatedAt
+                var mergedStatus = winner.trackerStatus
+                var mergedStatusUpdatedAt = winner.statusUpdatedAt
+
+                for (other in group) {
+                    if (other.uniqueKey == winner.uniqueKey) continue
+                    removedKeys.add(other.uniqueKey)
+                    changed = true
+                    mergedEps = mergeEpisodeProgressMaps(mergedEps, other.episodesProgress)
+                    mergedAnime = mergeRichAnimeMetadata(mergedAnime, other.anime)
+                    if (mergedRating == null && other.userRating != null) {
+                        mergedRating = other.userRating
+                    } else if (other.userRating != null && other.metaUpdatedAt > mergedMetaUpdatedAt) {
+                        mergedRating = other.userRating
+                    }
+                    mergedRewatch = maxOf(mergedRewatch, other.rewatchCount)
+                    if (mergedNote.isBlank() && other.personalNote.isNotBlank()) {
+                        mergedNote = other.personalNote
+                    }
+                    mergedUpdatedAt = maxOf(mergedUpdatedAt, other.updatedAt)
+                    mergedMetaUpdatedAt = maxOf(mergedMetaUpdatedAt, other.metaUpdatedAt)
+                    if (mergedStatus == null && other.trackerStatus != null && winner.completedEpisodesCount == 0) {
+                        mergedStatus = other.trackerStatus
+                        mergedStatusUpdatedAt = maxOf(mergedStatusUpdatedAt, other.statusUpdatedAt)
+                    }
+                }
+
+                val head = recomputeHeadFromEpisodes(winner, mergedEps, mergedAnime)
+                val mergedEntry = winner.copy(
+                    anime = mergedAnime,
+                    currentEpisodeNum = head.currentEpisodeNum.ifBlank { winner.currentEpisodeNum },
+                    currentVideoId = head.currentVideoId.ifBlank { winner.currentVideoId },
+                    progressMs = head.progressMs,
+                    durationMs = if (head.durationMs > 0L) head.durationMs else winner.durationMs,
+                    completed = head.completed || winner.completed,
+                    isAtLatestEpisode = head.isAtLatestEpisode || winner.isAtLatestEpisode,
+                    updatedAt = mergedUpdatedAt,
+                    episodesProgress = mergedEps,
+                    trackerStatus = mergedStatus,
+                    userRating = mergedRating,
+                    rewatchCount = mergedRewatch,
+                    personalNote = mergedNote,
+                    statusUpdatedAt = mergedStatusUpdatedAt,
+                    metaUpdatedAt = mergedMetaUpdatedAt,
+                )
+                healed.add(clampSyntheticRecapExcess(mergedEntry))
+            }
+
+            if (changed) healed.sortedByDescending { it.updatedAt } else current
+        }
+        return removedKeys
     }
 
     suspend fun flush() = store.flush()

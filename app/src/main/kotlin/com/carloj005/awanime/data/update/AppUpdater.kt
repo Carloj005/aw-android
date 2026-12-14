@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.carloj005.awanime.BuildConfig
 import com.carloj005.awanime.data.model.UpdateInfo
 import com.carloj005.awanime.data.network.UrlSecurityPolicy
@@ -34,6 +35,7 @@ import java.util.concurrent.TimeUnit
 class AppUpdater(
     private val context: Context,
     sharedDispatcher: Dispatcher? = null,
+    dns: Dns = Dns.SYSTEM,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -47,7 +49,7 @@ class AppUpdater(
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder().apply {
         if (sharedDispatcher != null) dispatcher(sharedDispatcher)
-        dns(Dns.SYSTEM)
+        dns(dns)
         cookieJar(CookieJar.NO_COOKIES)
         addNetworkInterceptor(strictHttpsGitHubInterceptor)
         connectTimeout(10, TimeUnit.SECONDS)
@@ -230,7 +232,14 @@ class AppUpdater(
             throw SecurityException("Package APK non corrispondente (${archiveInfo.packageName}).")
         }
 
-        val archiveDigests = extractSigningDigests(archiveInfo)
+        var archiveDigests = extractSigningDigests(archiveInfo)
+        // Workaround for Android 9 (API 28) AOSP bug where GET_SIGNING_CERTIFICATES can return null signingInfo on archives
+        if (archiveDigests.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val legacyInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            if (legacyInfo != null && legacyInfo.packageName == context.packageName) {
+                archiveDigests = extractLegacySigningDigests(legacyInfo)
+            }
+        }
         verifySignerDigestsOrThrow(installedDigests = installedDigests, archiveDigests = archiveDigests)
     }
 
@@ -265,22 +274,24 @@ class AppUpdater(
         }.toSet()
     }
 
-    fun canInstallPackages(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.packageManager.canRequestPackageInstalls()
-        } else {
-            true
-        }
+    @Suppress("DEPRECATION")
+    private fun extractLegacySigningDigests(pkgInfo: android.content.pm.PackageInfo): Set<String> {
+        val sigs = pkgInfo.signatures ?: emptyArray()
+        return sigs.map { sig ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(sig.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
+    fun canInstallPackages(): Boolean = context.packageManager.canRequestPackageInstalls()
+
     fun openInstallPermissionSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        }
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            "package:${context.packageName}".toUri(),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     }
 
     fun launchApkInstaller(apkFile: File) {

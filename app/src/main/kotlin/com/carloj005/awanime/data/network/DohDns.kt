@@ -184,6 +184,13 @@ class DohFallbackDns(
             ) {
                 return isEmbeddedIpv4Public(b)
             }
+            // 6to4 tunneling prefix (2002::/16) -> validate embedded IPv4 in bytes 2..5
+            if (b0 == 0x20 && b1 == 0x02) {
+                val embedded = runCatching {
+                    InetAddress.getByAddress(b.copyOfRange(2, 6)) as? Inet4Address
+                }.getOrNull() ?: return false
+                return isGlobalPublicIpv4(embedded)
+            }
             return true
         }
 

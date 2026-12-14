@@ -36,6 +36,7 @@ class HttpClients {
         .dns(dohDns)
         .cookieJar(CookieJar.NO_COOKIES)
         .addInterceptor(httpsOnlyInterceptor)
+        .addNetworkInterceptor(httpsOnlyInterceptor)
         .followRedirects(true)
         .followSslRedirects(false)
         .connectTimeout(12, TimeUnit.SECONDS)

@@ -3,6 +3,7 @@ package com.carloj005.awanime.ui
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import java.util.Locale
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -307,6 +308,11 @@ class AppViewModel(
         restoreDetailIfNeeded()
         viewModelScope.launch {
             profileRepo.awaitLoaded()
+            historyRepo.awaitLoaded()
+            val healedRemoved = historyRepo.healLibraryDiscrepancies()
+            for (removedKey in healedRemoved) {
+                syncMetaRepo.recordTrackerRemoved(removedKey)
+            }
             val loadedSettings = settingsRepo.awaitLoaded()
             _searchState.update { it.copy(recentQueries = loadedSettings.recentQueries) }
             notificationManager.syncPeriodicSchedule(
@@ -1748,13 +1754,16 @@ class AppViewModel(
                     // Phase 1: Fast parallel non-anime pre-filter via ARM v2 (zero calls to AnimeUnity!)
                     val prefilterDone = AtomicInteger(0)
                     val armSemaphore = Semaphore(3)
-                    val animeGroupsToSync = coroutineScope {
+                    val phase1Raw = coroutineScope {
                         groups.mapIndexed { orderIdx, showGroup ->
                             async {
                                 armSemaphore.withPermit {
                                     val first = showGroup.first()
-                                    val cleanShowTitle = SuiteTvIntegration.cleanTitleForSuiteTv(first.title)
-                                        .ifBlank { first.title.trim() }
+                                    val cleanShowTitle = if (first.isMovie) {
+                                        SuiteTvIntegration.cleanMovieTitleForSuiteTv(first.title)
+                                    } else {
+                                        SuiteTvIntegration.cleanTitleForSuiteTv(first.title)
+                                    }.ifBlank { first.title.trim() }
                                     val doneIdx = prefilterDone.incrementAndGet()
                                     _suiteTvSyncProgress.value = "Analisi catalogo Suite TV ($doneIdx/$totalGroups)..."
 
@@ -1774,14 +1783,13 @@ class AppViewModel(
                                         }
                                         else -> null
                                     }
-                                    // Skip immediately when ARM confirms HTTP 404 (live-action TV show / Western movie)
-                                    if (hasExternalId && armResult != null && armResult.confirmedNotAnime) {
+                                    // Skip immediately when ARM confirms HTTP 404 for a TV show (live-action TV series)
+                                    if (!first.isMovie && hasExternalId && armResult != null && armResult.confirmedNotAnime) {
                                         skippedNonAnimeOrMissing.incrementAndGet()
                                         return@withPermit null
                                     }
                                     val armMappings = armResult?.mappings.orEmpty()
-                                    // If ARM transiently failed (not 404), only proceed if already in local library or favorited
-                                    if (hasExternalId && armMappings.isEmpty() && !first.isFavorite) {
+                                    if (!first.isMovie && hasExternalId && armMappings.isEmpty() && !first.isFavorite) {
                                         val alreadyLocal = localPool.any { cand ->
                                             SearchUtils.normalizeSearchText(SuiteTvIntegration.cleanTitleForSuiteTv(cand.title)) ==
                                                 SearchUtils.normalizeSearchText(cleanShowTitle)
@@ -1794,11 +1802,50 @@ class AppViewModel(
                                     Triple(orderIdx, showGroup, armMappings)
                                 }
                             }
-                        }.awaitAll()
-                            .filterNotNull()
-                            .sortedBy { it.first }
-                            .take(MAX_SUITETV_ANIME_LOOKUPS)
+                        }.awaitAll().filterNotNull()
                     }
+
+                    // Build confirmed anime franchise keys to allow pre-2018 classic anime movies missing from ARM TMDB
+                    // while skipping all 140+ live-action/Pixar/DreamWorks movies with zero AnimeUnity calls
+                    val confirmedAnimeFranchises = LinkedHashSet<String>().apply {
+                        addAll(
+                            listOf(
+                                "lupin", "evangelion", "detective conan", "yu gi oh", "berserk",
+                                "high school dxd", "death billiards", "studio ghibli", "akira",
+                                "ghost in the shell", "cowboy bebop", "dragon ball", "one piece",
+                                "naruto", "bleach", "gundam",
+                            )
+                        )
+                        for (cand in localPool) {
+                            val fk = SearchUtils.normalizeSearchText(SuiteTvIntegration.cleanTitleForSuiteTv(cand.title))
+                            if (fk.length >= 4) add(fk)
+                        }
+                        for ((_, grp, mappings) in phase1Raw) {
+                            val first = grp.first()
+                            if (!first.isMovie && mappings.isNotEmpty()) {
+                                val fk = SearchUtils.normalizeSearchText(SuiteTvIntegration.cleanTitleForSuiteTv(first.title))
+                                if (fk.length >= 4) add(fk)
+                            }
+                        }
+                    }
+
+                    val animeGroupsToSync = phase1Raw.filter { (_, grp, mappings) ->
+                        val first = grp.first()
+                        if (!first.isMovie || mappings.isNotEmpty() || first.isFavorite) {
+                            true
+                        } else {
+                            val normMovie = SearchUtils.normalizeSearchText(SuiteTvIntegration.cleanMovieTitleForSuiteTv(first.title))
+                            val matchesAnimeFranchise = confirmedAnimeFranchises.any { fk ->
+                                normMovie == fk || normMovie.startsWith("$fk ") || normMovie.contains(fk)
+                            }
+                            if (!matchesAnimeFranchise) {
+                                skippedNonAnimeOrMissing.incrementAndGet()
+                            }
+                            matchesAnimeFranchise
+                        }
+                    }
+                        .sortedBy { it.first }
+                        .take(MAX_SUITETV_ANIME_LOOKUPS)
 
                     // Phase 2: Polite sequential AnimeUnity lookup (1 request per anime, throttled, zero getEpisodes(), circuit-breaker on 403/429)
                     val mergedHistory = mutableListOf<WatchHistoryEntry>()
@@ -1813,8 +1860,11 @@ class AppViewModel(
                     for ((syncIdx, triple) in animeGroupsToSync.withIndex()) {
                         val (_, showGroup, armMappings) = triple
                         val first = showGroup.first()
-                        val cleanShowTitle = SuiteTvIntegration.cleanTitleForSuiteTv(first.title)
-                            .ifBlank { first.title.trim() }
+                        val cleanShowTitle = if (first.isMovie) {
+                            SuiteTvIntegration.cleanMovieTitleForSuiteTv(first.title)
+                        } else {
+                            SuiteTvIntegration.cleanTitleForSuiteTv(first.title)
+                        }.ifBlank { first.title.trim() }
                         _suiteTvSyncProgress.value = "Importazione anime (${syncIdx + 1}/$totalAnime): $cleanShowTitle"
 
                         val fKey = SearchUtils.extractFranchiseKey(cleanShowTitle)
@@ -1870,14 +1920,18 @@ class AppViewModel(
                             val hasMeta = armDistinct.isNotEmpty() && armDistinct.all {
                                 !it.displayImageUrl.isNullOrBlank() && maxOf(it.releasedEpisodes, it.totalEpisodes ?: 0) > 0
                             }
-                            hasMeta && (
+                            val localCapacity = armDistinct.sumOf { maxOf(it.releasedEpisodes, it.totalEpisodes ?: 0) }
+                            val watchedSeasonArmIds = sortedSeasons.flatMap { sr ->
+                                seasonalArmMappings.filter { it.tvdbSeason == sr.seasonNumber }
+                                    .mapNotNull { it.anilistId ?: it.malId }
+                            }.toSet()
+                            val localIdsCovered = watchedSeasonArmIds.all { neededId ->
+                                armDistinct.any { it.anilistId == neededId || it.malId == neededId }
+                            }
+                            hasMeta && localCapacity >= totalWatchedFlat && (
                                 first.isMovie ||
-                                    sortedSeasons.size <= 1 ||
-                                    armDistinct.size >= distinctMainlineArmIds.size ||
-                                    (
-                                        armDistinct.size == 1 &&
-                                            maxOf(armDistinct[0].releasedEpisodes, armDistinct[0].totalEpisodes ?: 0) >= totalWatchedFlat
-                                        )
+                                    (localIdsCovered && armDistinct.size >= watchedSeasonArmIds.size.coerceAtLeast(1)) ||
+                                    armDistinct.size >= distinctMainlineArmIds.size
                                 )
                         } else {
                             val exactLocal = localMatches.filter { cand ->
@@ -1886,10 +1940,9 @@ class AppViewModel(
                             val hasMeta = exactLocal.isNotEmpty() && exactLocal.all {
                                 !it.displayImageUrl.isNullOrBlank() && maxOf(it.releasedEpisodes, it.totalEpisodes ?: 0) > 0
                             }
-                            hasMeta && (
-                                first.isMovie ||
-                                    sortedSeasons.size <= 1 ||
-                                    exactLocal.size >= sortedSeasons.size
+                            val localCapacity = exactLocal.sumOf { maxOf(it.releasedEpisodes, it.totalEpisodes ?: 0) }
+                            hasMeta && localCapacity >= totalWatchedFlat && (
+                                first.isMovie || exactLocal.size >= sortedSeasons.size
                                 )
                         }
 
@@ -1900,43 +1953,83 @@ class AppViewModel(
                                 delay(450L)
                             }
                             remoteCallsMade++
+                            val primaryQuery = if (first.isMovie) {
+                                // For localized Italian movie titles with long subtitles (e.g. Berserk: L'epoca d'oro - Capitolo I...),
+                                // try full title first; if empty, fallback to franchise head below.
+                                cleanShowTitle
+                            } else {
+                                cleanShowTitle
+                            }
                             val initialRemote = try {
-                                client.searchArchiveQuick(cleanShowTitle)
+                                client.searchArchiveQuick(primaryQuery)
                             } catch (_: RateLimitedException) {
                                 rateLimited = true
                                 break
                             } catch (_: IOException) {
                                 emptyList()
                             }
-                            val hasArmMatch = distinctMainlineArmIds.isEmpty() || initialRemote.any { cand ->
-                                (cand.anilistId > 0 && cand.anilistId in distinctMainlineArmIds) ||
-                                    (cand.malId > 0 && cand.malId in distinctMainlineArmIds)
-                            }
-                            if (!hasArmMatch || initialRemote.isEmpty()) {
-                                val macronAlt = SuiteTvIntegration.normalizeMacronRomanization(cleanShowTitle)
+                            val accumulated = LinkedHashMap<String, AnimeItem>()
+                            for (item in initialRemote) accumulated[item.uniqueKey] = item
+
+                            // Build targeted fallback queries for ANY missing watched season's ARM slug (e.g. Rascal Santa Claus,
+                            // AoT Final Chapters, JoJo Stone Ocean Part 3, Two Heroes, Inukai, Makina, Yandere Dark Elf, Chihara-san)
+                            val combinedSoFar = initialRemote + localMatches
+                            val fallbackQueries = LinkedHashSet<String>()
+                            if (initialRemote.isEmpty()) {
+                                SuiteTvIntegration.normalizeMacronRomanization(cleanShowTitle)
                                     .takeIf { !it.equals(cleanShowTitle, ignoreCase = true) }
-                                val slugAlt = armMappings.firstNotNullOfOrNull { it.animePlanetSlug }
-                                    ?.let { SuiteTvIntegration.slugToSearchQuery(it) }
-                                    ?.takeIf { it.length >= 4 && !it.equals(cleanShowTitle, ignoreCase = true) }
-                                val fallbackQuery = macronAlt ?: slugAlt
-                                if (fallbackQuery != null) {
-                                    delay(350L)
-                                    remoteCallsMade++
-                                    val altRemote = try {
-                                        client.searchArchiveQuick(fallbackQuery)
-                                    } catch (_: RateLimitedException) {
-                                        rateLimited = true
-                                        break
-                                    } catch (_: IOException) {
-                                        emptyList()
+                                    ?.let { fallbackQueries.add(it) }
+                                if (first.isMovie) {
+                                    val movieHead = SuiteTvIntegration.cleanTitleForSuiteTv(first.title)
+                                    if (movieHead.length >= 4 && !movieHead.equals(cleanShowTitle, ignoreCase = true)) {
+                                        fallbackQueries.add(movieHead)
                                     }
-                                    (initialRemote + altRemote).distinctBy { it.uniqueKey }
-                                } else {
-                                    initialRemote
+                                    // Also try subtitle after ':' or ' - ' (e.g. "The End of Evangelion", "Il castello di Cagliostro")
+                                    val subPart = cleanShowTitle.substringAfter(": ", "")
+                                        .ifBlank { cleanShowTitle.substringAfter(" - ", "") }
+                                        .trim()
+                                    if (subPart.length >= 6 && !subPart.equals(cleanShowTitle, ignoreCase = true)) {
+                                        fallbackQueries.add(subPart)
+                                    }
                                 }
-                            } else {
-                                initialRemote
                             }
+                            val activeMappings = if (first.isMovie) {
+                                armMappings
+                            } else {
+                                val watchedSeasonNums = sortedSeasons.map { it.seasonNumber }.toSet()
+                                val scoped = seasonalArmMappings.filter { it.tvdbSeason in watchedSeasonNums }
+                                scoped.ifEmpty { seasonalArmMappings.ifEmpty { armMappings } }
+                            }
+                            for (m in activeMappings) {
+                                val alreadyFound = combinedSoFar.any { cand ->
+                                    (m.anilistId != null && cand.anilistId == m.anilistId) ||
+                                        (m.malId != null && cand.malId == m.malId)
+                                }
+                                if (!alreadyFound) {
+                                    val slugQ = m.animePlanetSlug
+                                        ?.let { SuiteTvIntegration.slugToSearchQuery(it) }
+                                        ?.takeIf { it.length >= 4 && !it.equals(cleanShowTitle, ignoreCase = true) }
+                                    if (slugQ != null) fallbackQueries.add(slugQ)
+                                }
+                            }
+
+                            var brokeOnRateLimit = false
+                            for (fq in fallbackQueries.take(3)) {
+                                delay(350L)
+                                remoteCallsMade++
+                                val altRemote = try {
+                                    client.searchArchiveQuick(fq)
+                                } catch (_: RateLimitedException) {
+                                    rateLimited = true
+                                    brokeOnRateLimit = true
+                                    break
+                                } catch (_: IOException) {
+                                    emptyList()
+                                }
+                                for (item in altRemote) accumulated[item.uniqueKey] = item
+                            }
+                            if (brokeOnRateLimit) break
+                            accumulated.values.toList()
                         }
 
                         // Prefer fresh remote metadata (anilistId, malId, posterUrl, releasedEpisodes) over stale local cache
@@ -2010,7 +2103,9 @@ class AppViewModel(
                         // Multi-season / split-cour / single-season / movie mapping (zero getEpisodes() network calls!)
                         if (!anySeasonMatched) {
                             val effectiveArm = if (first.isMovie) armMappings else seasonalArmMappings.ifEmpty { armMappings }
-                            for (seasonRow in sortedSeasons) {
+                            val isOnlySeasonInGroup = sortedSeasons.size == 1
+                            for ((seasonIdx, seasonRow) in sortedSeasons.withIndex()) {
+                                val watchedMaxEp = seasonRow.watchedEpisodes.maxOrNull() ?: 0
                                 val matchedCours = resolveCandidatesForSeason(
                                     seasonNumber = seasonRow.seasonNumber,
                                     isMovie = seasonRow.isMovie,
@@ -2019,6 +2114,9 @@ class AppViewModel(
                                     allCandidates = allCandidates,
                                     prefersDub = prefersDub,
                                     existingLocalLanguageById = existingLocalLanguageById,
+                                    watchedMaxEp = watchedMaxEp,
+                                    importedYear = seasonRow.year,
+                                    isOnlySeasonInGroup = isOnlySeasonInGroup,
                                 )
                                 if (matchedCours.isEmpty()) continue
 
@@ -2059,7 +2157,7 @@ class AppViewModel(
                                 }
 
                                 var epOffset = 0
-                                for (courAnime in matchedCours) {
+                                for ((courIdx, courAnime) in matchedCours.withIndex()) {
                                     val courReleasedEps = courAnime.releasedEpisodes.takeIf { it > 0 }
                                         ?: (courAnime.totalEpisodes ?: 0)
                                     val effectiveCourSize = if (courReleasedEps > 0) {
@@ -2092,7 +2190,19 @@ class AppViewModel(
                                         )
                                     }
 
-                                    for (epInt in 1..effectiveCourSize) {
+                                    // Avoid matching synthetic recap episode N+1 on 12-ep seasons with Ep. 7.5 (e.g. Solo Leveling rel=13, tot=12)
+                                    val maxNormalEp = if (
+                                        courAnime.totalEpisodes != null &&
+                                        courAnime.totalEpisodes > 0 &&
+                                        courAnime.releasedEpisodes == courAnime.totalEpisodes + 1 &&
+                                        !likelyHasPreludeZero
+                                    ) {
+                                        courAnime.totalEpisodes
+                                    } else {
+                                        effectiveCourSize
+                                    }
+
+                                    for (epInt in 1..maxNormalEp) {
                                         val targetSeasonEp = epOffset + epInt
                                         val matchedNum = when {
                                             targetSeasonEp in seasonRow.watchedEpisodes -> targetSeasonEp
@@ -2113,9 +2223,17 @@ class AppViewModel(
                                         if (ts > latestTs) latestTs = ts
                                     }
 
-                                    epOffset += effectiveCourSize
+                                    epOffset += maxNormalEp
                                     if (epMap.isNotEmpty() && highestEpInt > 0) {
-                                        val atLatest = courReleasedEps > 0 && highestEpInt >= courReleasedEps
+                                        val atLatest = maxNormalEp > 0 && highestEpInt >= maxNormalEp
+                                        val hasLaterWatchedSeason = seasonIdx < sortedSeasons.lastIndex ||
+                                            (courIdx < matchedCours.lastIndex && watchedMaxEp > epOffset)
+                                        val courFinishedCleanly = atLatest &&
+                                            courAnime.animeStatus == AnimeStatus.COMPLETED &&
+                                            hasLaterWatchedSeason
+                                        val courStatus = if (courFinishedCleanly) null else explicitStatusForWatched
+                                        val courHide = if (courFinishedCleanly) false else hideInContinueWatching
+
                                         mergedHistory.add(
                                             WatchHistoryEntry(
                                                 anime = courAnime.copy(
@@ -2127,13 +2245,13 @@ class AppViewModel(
                                                 durationMs = epDurationMs,
                                                 completed = true,
                                                 isAtLatestEpisode = atLatest,
-                                                hiddenFromContinueWatching = hideInContinueWatching,
+                                                hiddenFromContinueWatching = courHide,
                                                 updatedAt = latestTs,
                                                 episodesProgress = epMap,
-                                                trackerStatus = explicitStatusForWatched,
+                                                trackerStatus = courStatus,
                                                 userRating = seasonRow.userRating,
                                                 rewatchCount = seasonRow.rewatchCount,
-                                                statusUpdatedAt = if (hideInContinueWatching) latestTs else 0L,
+                                                statusUpdatedAt = if (courStatus != null) latestTs else 0L,
                                                 metaUpdatedAt = if (seasonRow.userRating != null || seasonRow.rewatchCount > 0) latestTs else 0L,
                                             )
                                         )
@@ -2170,6 +2288,10 @@ class AppViewModel(
                     }
                     if (mergedFavorites.isNotEmpty()) {
                         favoritesRepo.mergeImport(mergedFavorites.distinctBy { it.uniqueKey })
+                    }
+                    val healedRemovedKeys = historyRepo.healLibraryDiscrepancies(existingLocalLanguageById)
+                    for (removedKey in healedRemovedKeys) {
+                        syncMetaRepo.recordTrackerRemoved(removedKey)
                     }
                     if (syncedFavoriteKeys.isNotEmpty()) {
                         syncMetaRepo.recordFavoritesImported(syncedFavoriteKeys)
@@ -2305,6 +2427,9 @@ class AppViewModel(
         allCandidates: List<AnimeItem>,
         prefersDub: Boolean,
         existingLocalLanguageById: Map<String, Boolean> = emptyMap(),
+        watchedMaxEp: Int = 0,
+        importedYear: Int? = null,
+        isOnlySeasonInGroup: Boolean = false,
     ): List<AnimeItem> {
         fun preferLanguageVariant(items: List<AnimeItem>): List<AnimeItem> {
             val byId = LinkedHashMap<String, AnimeItem>()
@@ -2318,13 +2443,77 @@ class AppViewModel(
             return SearchUtils.sortAnimeItems(byId.values.toList())
         }
 
-        // 1. Exact AniList / MAL ID matching from ARM for this TVDB season (when candidates carry IDs)
-        val seasonArm = if (isMovie) {
-            armMappings
-        } else {
-            armMappings.filter { it.tvdbSeason == seasonNumber }
-                .ifEmpty { armMappings.filter { it.tvdbSeason == null } }
+        // 0. Strict movie pipeline: never match TV series, never contradict known ARM IDs, enforce year proximity
+        if (isMovie) {
+            val movieTyped = allCandidates.filter { cand ->
+                cand.type.equals("Movie", ignoreCase = true) ||
+                    cand.type.equals("OVA", ignoreCase = true) ||
+                    cand.type.equals("Special", ignoreCase = true) ||
+                    cand.type.equals("ONA", ignoreCase = true)
+            }
+            if (movieTyped.isEmpty()) return emptyList()
+
+            val armAnilistIds = armMappings.mapNotNull { it.anilistId }.toSet()
+            val armMalIds = armMappings.mapNotNull { it.malId }.toSet()
+            if (armAnilistIds.isNotEmpty() || armMalIds.isNotEmpty()) {
+                val idMatched = movieTyped.filter { cand ->
+                    (cand.anilistId > 0 && cand.anilistId in armAnilistIds) ||
+                        (cand.malId > 0 && cand.malId in armMalIds)
+                }
+                if (idMatched.isNotEmpty()) {
+                    return listOf(preferLanguageVariant(idMatched).first())
+                }
+            }
+
+            // Exclude candidates whose known non-zero AniList/MAL ID explicitly contradicts ARM's IDs
+            val compatiblePool = movieTyped.filter { cand ->
+                val contradictsAnilist = armAnilistIds.isNotEmpty() && cand.anilistId > 0 && cand.anilistId !in armAnilistIds
+                val contradictsMal = armMalIds.isNotEmpty() && cand.malId > 0 && cand.malId !in armMalIds
+                val yearOk = importedYear == null || cand.year == null || kotlin.math.abs(importedYear - cand.year) <= 1
+                !contradictsAnilist && !contradictsMal && yearOk
+            }
+            if (compatiblePool.isEmpty()) return emptyList()
+
+            // Check Italian trilogy chapter markers (Capitolo I / II / III) for movies like Berserk Golden Age
+            val chapterRoman = Regex("""\b(?:capitolo|parte|part)\s+(III|II|I|3|2|1)\b""", RegexOption.IGNORE_CASE)
+                .find(cleanShowTitle)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
+                ?.let { when (it) { "1" -> "I"; "2" -> "II"; "3" -> "III"; else -> it } }
+
+            val scored = compatiblePool.mapNotNull { cand ->
+                val candTitles = listOfNotNull(
+                    SuiteTvIntegration.cleanMovieTitleForSuiteTv(cand.title),
+                    cand.title,
+                    cand.titleIt,
+                    cand.titleJa,
+                )
+                val fullScore = SearchUtils.scoreQueryAgainstTitles(cleanShowTitle, candTitles)
+                val subQuery = cleanShowTitle.substringAfter(": ", "")
+                    .ifBlank { cleanShowTitle.substringAfter(" - ", "") }
+                    .trim()
+                val subScore = if (subQuery.length >= 6) {
+                    SearchUtils.scoreQueryAgainstTitles(subQuery, candTitles)
+                } else {
+                    0.0
+                }
+                val chapterBonus = if (chapterRoman != null) {
+                    val hasChapter = Regex("""\b$chapterRoman\b""").containsMatchIn(cand.title)
+                    if (hasChapter) 0.35 else -0.40
+                } else {
+                    0.0
+                }
+                val yearBonus = if (importedYear != null && cand.year == importedYear) 0.10 else 0.0
+                val bestScore = maxOf(fullScore, subScore) + chapterBonus + yearBonus
+                if (bestScore >= 0.78) cand to bestScore else null
+            }.sortedByDescending { it.second }
+
+            val bestMovie = scored.firstOrNull()?.first ?: return emptyList()
+            val sameIdPool = compatiblePool.filter { it.id == bestMovie.id }
+            return listOf(preferLanguageVariant(sameIdPool).first())
         }
+
+        // 1. Exact AniList / MAL ID matching from ARM for this TVDB season (when candidates carry IDs)
+        val seasonArm = armMappings.filter { it.tvdbSeason == seasonNumber }
+            .ifEmpty { armMappings.filter { it.tvdbSeason == null } }
         if (seasonArm.isNotEmpty()) {
             val anilistIds = seasonArm.mapNotNull { it.anilistId }.toSet()
             val malIds = seasonArm.mapNotNull { it.malId }.toSet()
@@ -2333,14 +2522,78 @@ class AppViewModel(
                     (cand.malId > 0 && cand.malId in malIds)
             }
             if (idMatched.isNotEmpty()) {
-                return preferLanguageVariant(idMatched)
+                val matchedList = preferLanguageVariant(idMatched).toMutableList()
+                val matchedIds = matchedList.map { it.id }.toMutableSet()
+                val capacityOf = { list: List<AnimeItem> ->
+                    list.sumOf { c ->
+                        val tot = c.totalEpisodes?.takeIf { it > 0 }
+                        if (tot != null && c.releasedEpisodes == tot + 1) tot
+                        else maxOf(c.releasedEpisodes, tot ?: 0)
+                    }
+                }
+
+                // 1a. Append un-ID'd or subsequent Part/Cour candidates in allCandidates (e.g. JoJo Stone Ocean Part 3
+                // where AnimeUnity anilistId=0, or Baki-dou Part 2 not yet in ARM) when watchedMaxEp > capacity
+                if (watchedMaxEp > capacityOf(matchedList) || matchedList.size < seasonArm.size) {
+                    val baseAnchor = SearchUtils.normalizeSearchText(
+                        matchedList.first().title
+                            .replace(Regex("""\b(?:part|parte|cour|stage)\s*\d+\b.*$""", RegexOption.IGNORE_CASE), "")
+                            .replace(Regex("""\((?:ITA|SUB)\)""", RegexOption.IGNORE_CASE), "")
+                    )
+                    val continuationRegex = Regex("""\b(?:part|parte|cour|2nd|3rd|final\s+chapters)\b""", RegexOption.IGNORE_CASE)
+                    val extras = preferLanguageVariant(
+                        allCandidates.filter { cand ->
+                            cand.id !in matchedIds &&
+                                (cand.type.equals("TV", true) || cand.type.equals("ONA", true) || cand.type.equals("TV Short", true)) &&
+                                continuationRegex.containsMatchIn(cand.title) &&
+                                baseAnchor.length >= 4 &&
+                                SearchUtils.normalizeSearchText(cand.title).startsWith(baseAnchor)
+                        }
+                    )
+                    for (ex in extras) {
+                        if (watchedMaxEp <= capacityOf(matchedList) && matchedList.size >= seasonArm.size) break
+                        if (matchedIds.add(ex.id)) {
+                            matchedList.add(ex)
+                        }
+                    }
+                }
+
+                // 1b. Single-Suite-TV-season spillover across multiple ARM seasons (e.g. Komi S1 1..24 -> S1+S2,
+                // Call of the Night promoted 1..22 -> S1+S2)
+                if (isOnlySeasonInGroup && watchedMaxEp > capacityOf(matchedList)) {
+                    val laterSeasonNums = armMappings
+                        .mapNotNull { it.tvdbSeason }
+                        .filter { it > seasonNumber }
+                        .distinct()
+                        .sorted()
+                    for (nextS in laterSeasonNums) {
+                        if (watchedMaxEp <= capacityOf(matchedList)) break
+                        val nextArm = armMappings.filter { it.tvdbSeason == nextS }
+                        val nextAl = nextArm.mapNotNull { it.anilistId }.toSet()
+                        val nextMal = nextArm.mapNotNull { it.malId }.toSet()
+                        val nextHits = preferLanguageVariant(
+                            allCandidates.filter { cand ->
+                                cand.id !in matchedIds && (
+                                    (cand.anilistId > 0 && cand.anilistId in nextAl) ||
+                                        (cand.malId > 0 && cand.malId in nextMal)
+                                    )
+                            }
+                        )
+                        for (nh in nextHits) {
+                            if (matchedIds.add(nh.id)) {
+                                matchedList.add(nh)
+                            }
+                        }
+                    }
+                }
+
+                return matchedList
             }
         }
 
         // 2. High-confidence title & ARM multi-cour chronological mapping
-        val mainline = resolveMainlineCandidates(cleanShowTitle, isMovie, allCandidates, prefersDub, existingLocalLanguageById)
+        val mainline = resolveMainlineCandidates(cleanShowTitle, false, allCandidates, prefersDub, existingLocalLanguageById)
         if (mainline.isEmpty()) return emptyList()
-        if (isMovie) return listOf(mainline.first())
 
         val armSeasonCounts = armMappings
             .filter {

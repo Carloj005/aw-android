@@ -1,6 +1,7 @@
 package com.carloj005.awanime.data.network
 
 import android.content.Context
+import androidx.core.content.edit
 import com.carloj005.awanime.data.model.AnimeDetailWithRelated
 import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.CalendarDayGroup
@@ -163,7 +164,7 @@ class AnimeUnityClient(
                         if (code in 200..299 && isValidAnimeUnityHtml(body)) {
                             if (!isTrustedAnimeUnityOrigin(finalOrigin)) break
                             baseUrl = finalOrigin
-                            prefs?.edit()?.putString(KEY_BASE_URL, finalOrigin)?.apply()
+                            prefs?.edit { putString(KEY_BASE_URL, finalOrigin) }
                             val page = extractInertiaPage(body)
                             inertiaVersion = page?.str("version").orEmpty()
                             val carouselArr = page?.get("props")?.jsonObject?.get("carouselAnimes") as? JsonArray

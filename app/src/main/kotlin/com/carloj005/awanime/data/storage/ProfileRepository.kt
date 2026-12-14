@@ -3,7 +3,10 @@ package com.carloj005.awanime.data.storage
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import androidx.core.graphics.scale
 import com.carloj005.awanime.data.integrations.SuiteTvImportedProfile
 import com.carloj005.awanime.data.model.AvatarPreset
 import com.carloj005.awanime.data.model.FavoriteCharacterInfo
@@ -123,7 +126,8 @@ class ProfileRepository(
                     hasCompletedOnboarding = true,
                     displayName = nextName,
                     avatarUrl = nextAvatar,
-                    updatedAtMs = maxOf(cur.updatedAtMs, nowMs),
+                    // Preserve updatedAtMs = 0L on fresh install so existing cloud profile wins first sync
+                    updatedAtMs = if (cur.updatedAtMs > 0L) maxOf(cur.updatedAtMs, nowMs) else 0L,
                 )
             }
         }
@@ -173,13 +177,10 @@ class ProfileRepository(
         uri: Uri,
     ): Result<String> = withContext(ioDispatcher) {
         runCatching {
-            val rawBytes = contentResolver.openInputStream(uri)?.use { input ->
-                input.readBytes()
-            } ?: error("Impossibile leggere l'immagine selezionata")
-            if (rawBytes.isEmpty()) error("Immagine vuota")
-
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+            contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, boundsOpts)
+            } ?: error("Impossibile leggere l'immagine selezionata")
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
                 error("Formato immagine non supportato")
             }
@@ -190,35 +191,64 @@ class ProfileRepository(
                 inSample *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = inSample }
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-                ?: error("Impossibile decodificare l'immagine")
+            val rawDecoded = contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, decodeOpts)
+            } ?: error("Impossibile decodificare l'immagine")
 
-            val targetDir = File(filesDir, "profile").apply { mkdirs() }
-            val outFile = File(targetDir, "custom_avatar.jpg")
-            val tmpFile = File(targetDir, "custom_avatar.jpg.tmp")
-            val maxDim = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
-            val finalBitmap = if (maxDim > 512) {
-                val scale = 512f / maxDim.toFloat()
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * scale).toInt().coerceAtLeast(1),
-                    (decoded.height * scale).toInt().coerceAtLeast(1),
-                    true,
-                ).also {
-                    if (it !== decoded) decoded.recycle()
+            val exifRotationDeg = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                } ?: 0f
+            }.getOrDefault(0f)
+
+            val oriented = if (exifRotationDeg != 0f) {
+                val matrix = Matrix().apply { postRotate(exifRotationDeg) }
+                Bitmap.createBitmap(rawDecoded, 0, 0, rawDecoded.width, rawDecoded.height, matrix, true).also {
+                    if (it !== rawDecoded) rawDecoded.recycle()
                 }
             } else {
-                decoded
+                rawDecoded
             }
-            FileOutputStream(tmpFile).use { fos ->
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+
+            val maxDim = maxOf(oriented.width, oriented.height).coerceAtLeast(1)
+            val finalBitmap = if (maxDim > 512) {
+                val scaleFactor = 512f / maxDim.toFloat()
+                oriented.scale(
+                    width = (oriented.width * scaleFactor).toInt().coerceAtLeast(1),
+                    height = (oriented.height * scaleFactor).toInt().coerceAtLeast(1),
+                    filter = true,
+                ).also {
+                    if (it !== oriented) oriented.recycle()
+                }
+            } else {
+                oriented
             }
-            finalBitmap.recycle()
+
+            val targetDir = File(filesDir, "profile").apply { mkdirs() }
+            val outFile = File(targetDir, "custom_avatar_${System.currentTimeMillis()}.jpg")
+            val tmpFile = File(targetDir, "${outFile.name}.tmp")
+            try {
+                FileOutputStream(tmpFile).use { fos ->
+                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                }
+            } finally {
+                finalBitmap.recycle()
+            }
             if (!tmpFile.renameTo(outFile)) {
                 tmpFile.copyTo(outFile, overwrite = true)
                 tmpFile.delete()
             }
-            "${outFile.absolutePath}?t=${System.currentTimeMillis()}"
+            targetDir.listFiles()?.forEach { existing ->
+                if (existing.name != outFile.name && existing.name.startsWith("custom_avatar")) {
+                    existing.delete()
+                }
+            }
+            outFile.absolutePath
         }
     }
 

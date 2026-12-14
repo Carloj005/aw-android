@@ -2,7 +2,7 @@ package com.carloj005.awanime.data.integrations
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
 import com.carloj005.awanime.data.network.UrlSecurityPolicy
@@ -128,7 +128,7 @@ object AnimeUnityDeepLinkParser {
      * of AnimeUnity links in AW Anime.
      */
     fun openSupportedLinksSettings(context: Context): Boolean {
-        val pkgUri = Uri.parse("package:${context.packageName}")
+        val pkgUri = "package:${context.packageName}".toUri()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val openByDefault = Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, pkgUri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

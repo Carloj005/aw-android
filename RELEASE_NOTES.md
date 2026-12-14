@@ -3,6 +3,18 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.8.0
+
+✨ Novità
+• Interfaccia completamente riordinata e più pulita in tutta l'app: Libreria e Profilo sono ora separati in due comode sezioni dedicate, così trovi subito i tuoi anime senza dover scorrere.
+• Impostazioni riorganizzate in 4 categorie chiare, Ricerca con barra unica e menu filtri a comparsa, Calendario con selettore settimanale a colpo d'occhio e Download raggruppati per serie.
+• Controlli più essenziali su Home, Scheda Anime e Player per dare più spazio a copertine, episodi e video.
+
+🛠️ Correzioni
+• Foto profilo dalla galleria finalmente visibile correttamente nell'app e inclusa nella tessera profilo condivisibile.
+• Risolte numerose discrepanze nell'importazione da Suite TV: serie con episodi in stagione zero, stagioni divise in più parti, film anime classici e pulizia automatica dei doppioni SUB e ITA.
+• Maggiore affidabilità per sincronizzazione cloud tra account diversi, download offline interrotti, salvataggio locale e sicurezza di rete.
+
 ## v1.7.0
 
 ✨ Novità

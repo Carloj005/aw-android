@@ -67,5 +67,6 @@ class AppContainer(context: Context) {
     val appUpdater = AppUpdater(
         context = appContext,
         sharedDispatcher = httpClients.sharedDispatcher,
+        dns = httpClients.dohDns,
     )
 }
