@@ -486,4 +486,82 @@ class AirPlayV2CryptoAndProtocolTest {
         assertEquals("unhandledURL", fcupDecoded["type"])
         assertEquals("request", fcupDecoded["kind"])
     }
+
+    @Test
+    fun `bplist00 decodes unsigned 32-bit and 16-byte uint64 streamID without turning negative`() {
+        // Construct a minimal bplist00 dict {"streamID": <uint32 3184928172>} (0xBDDD9D2C > Int.MAX_VALUE)
+        val u32StreamId = 3_184_928_172L
+        val encoded = BinaryPlistCodec.encode(mapOf("streamID" to u32StreamId))
+        val decoded = BinaryPlistCodec.decodeDict(encoded)
+        assertEquals("3184928172", BinaryPlistCodec.formatUnsignedNumber(decoded["streamID"]))
+
+        // Verify negative Long (bit 63 set as uint64) formats as positive unsigned decimal string
+        assertEquals("18446744073709551615", BinaryPlistCodec.formatUnsignedNumber(-1L))
+
+        // Verify clean 16-byte unsigned bplist00 int (marker 0x14 + 16 big-endian bytes)
+        val u64Bytes = ByteArray(16).also {
+            it[8] = 0x80.toByte()
+            it[15] = 0x2A.toByte() // 9223372036854775850
+        }
+        val bplist = ByteArray(8 + 17 + 1 + 32) // 58 bytes: header(0..7), int(8..24), offsets(25), trailer(26..57)
+        "bplist00".toByteArray(StandardCharsets.US_ASCII).copyInto(bplist, 0)
+        bplist[8] = 0x14
+        u64Bytes.copyInto(bplist, 9)
+        bplist[25] = 8 // offset table entry[0] = 8
+        bplist[26 + 6] = 1 // offsetIntSize = 1
+        bplist[26 + 7] = 1 // refSize = 1
+        bplist[26 + 15] = 1 // numObjects = 1
+        bplist[26 + 23] = 0 // topObject = 0
+        bplist[26 + 31] = 25 // offsetTableOffset = 25
+        val decodedU64 = BinaryPlistCodec.decode(bplist)
+        assertEquals("9223372036854775850", BinaryPlistCodec.formatUnsignedNumber(decodedU64))
+    }
+
+    @Test
+    fun `ntp timing reply echoes originate timestamp and encodes valid 32-byte RTP-NTP header`() {
+        val req = ByteArray(32)
+        req[0] = 0x80.toByte()
+        req[1] = 0xD2.toByte()
+        req[2] = 0x00
+        req[3] = 0x07
+        // Client transmit timestamp at bytes 24..31
+        val tx = byteArrayOf(0xE1.toByte(), 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08)
+        tx.copyInto(req, 24)
+
+        val nowMs = 1_760_000_000_500L
+        val reply = AirPlayCastTransport.buildNtpTimingReply(req, nowMs)
+        assertEquals(32, reply.size)
+        assertEquals(0x80.toByte(), reply[0])
+        assertEquals(0xD3.toByte(), reply[1])
+        assertEquals(0x07.toByte(), reply[3])
+        // Originate timestamp (8..15) matches client transmit timestamp (24..31)
+        assertArrayEquals(tx, reply.copyOfRange(8, 16))
+        // Receive & transmit NTP seconds equal unixSec + 2208988800
+        val expectedSec = (nowMs / 1000L) + 2_208_988_800L
+        val recvSec = ((reply[16].toLong() and 0xFFL) shl 24) or
+            ((reply[17].toLong() and 0xFFL) shl 16) or
+            ((reply[18].toLong() and 0xFFL) shl 8) or
+            (reply[19].toLong() and 0xFFL)
+        assertEquals(expectedSec, recvSec)
+        assertArrayEquals(reply.copyOfRange(16, 24), reply.copyOfRange(24, 32))
+
+        // Clean 4-key insertPlayQueueItem envelope round-trip
+        val cleanCmd = linkedMapOf<String, Any>(
+            "type" to "insertPlayQueueItem",
+            "item" to linkedMapOf<String, Any>(
+                "uuid" to "ITEM-UUID-4K",
+                "mediaType" to "file",
+                "Content-Location" to "http://192.168.1.10:45000/s/tok/master.m3u8",
+                "Start-Position-Seconds" to 95.5,
+            ),
+        )
+        val env = AirPlayCastTransport.decodeEventPayload(AirPlayCastTransport.buildCommandEnvelope(cleanCmd))!!
+        assertEquals("insertPlayQueueItem", env["type"])
+        @Suppress("UNCHECKED_CAST")
+        val itemMap = env["item"] as Map<String, Any?>
+        assertEquals(4, itemMap.size)
+        assertEquals("file", itemMap["mediaType"])
+        assertEquals("http://192.168.1.10:45000/s/tok/master.m3u8", itemMap["Content-Location"])
+        assertEquals(95.5, (itemMap["Start-Position-Seconds"] as Number).toDouble(), 0.001)
+    }
 }

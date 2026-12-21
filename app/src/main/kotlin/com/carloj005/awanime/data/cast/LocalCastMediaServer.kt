@@ -275,7 +275,7 @@ class LocalCastMediaServer(
                         serveRewrittenM3u8(output, hlsUrl, headOnly = method == "HEAD")
                     }
                 }
-                path == "/s/$token/seg" -> {
+                path == "/s/$token/seg" || path == "/s/$token/seg.m3u8" -> {
                     val idx = parseQueryParam(query, "i")?.toIntOrNull()
                     val upstream = idx?.let { allowedUpstreamById[it] }
                     if (upstream == null) {
@@ -467,7 +467,7 @@ class LocalCastMediaServer(
                     if (resolved != null && UrlSecurityPolicy.isTrustedMediaUrl(resolved)) {
                         val id = registerUpstreamUrl(resolved)
                         val isPl = trimmed.startsWith("#EXT-X-MEDIA")
-                        """URI="/s/$token/seg?i=$id${if (isPl) "&p=1" else ""}""""
+                        """URI="/s/$token/${if (isPl) "seg.m3u8?i=$id&p=1" else "seg?i=$id"}""""
                     } else {
                         m.value
                     }
@@ -478,7 +478,7 @@ class LocalCastMediaServer(
                 if (resolved != null && UrlSecurityPolicy.isTrustedMediaUrl(resolved)) {
                     val id = registerUpstreamUrl(resolved)
                     val isSubPlaylist = nextIsVariantPlaylist || trimmed.contains(".m3u8", ignoreCase = true)
-                    out.add("/s/$token/seg?i=$id${if (isSubPlaylist) "&p=1" else ""}")
+                    out.add("/s/$token/${if (isSubPlaylist) "seg.m3u8?i=$id&p=1" else "seg?i=$id"}")
                 } else {
                     out.add(line)
                 }

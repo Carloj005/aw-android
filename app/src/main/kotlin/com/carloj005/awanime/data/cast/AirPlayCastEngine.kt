@@ -16,6 +16,7 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
+import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -289,10 +290,10 @@ internal class AirPlayWireConnection(
  *    Ed25519 keys in `AirPlayCredentialStore` -> verifies via `/pair-verify`.
  *
  * Video Playback modes:
- * - Modern tvOS 18 / tvOS 26+ (Remote Control Session): PTP `SETUP` -> encrypted `EventChannel` ->
- *   `RECORD` -> `GET /info` -> RCS `SETUP` (`type=130`, `controlType=1`) -> `POST /command`
- *   (`insertPlayQueueItem`, `setProperty`, `setRate`) -> delayed `/feedback` -> live state & FCUP
- *   `unhandledURL` handling over `EventChannel` (never calls deprecated `GET /playback-info`).
+ * - Modern tvOS 18 / tvOS 26+ (Remote Control Session): NTP `SETUP` (with 32-byte UDP timing responder) ->
+ *   encrypted `EventChannel` -> `RTSP/1.0 GET /info` -> `RECORD` -> RCS `SETUP` (`type=130`, `controlType=1`,
+ *   `channelID=$clientMac-RCS-1`) -> `POST /command` (`insertPlayQueueItem`, `setProperty`, `setRate`) ->
+ *   delayed `/feedback` -> live state & FCUP `unhandledURL` handling over `EventChannel`.
  * - Legacy AirPlay 2 (tvOS 13–17 / 3rd-party receivers without RCS): `POST /play` + `/rate` + `/playback-info`.
  * - Legacy AirPlay 1 (Apple TV 2/3, Kodi, AirScreen): persistent keep-alive HTTP/1.1 + `/reverse`.
  */
@@ -332,10 +333,49 @@ internal class AirPlayCastTransport(
         internal const val RCS_CLIENT_TYPE_UUID = "A6B27562-B43A-4F2D-B75F-82391E250194"
 
         private const val PAIR_UA = "AirPlay/870.14.1"
-        private const val RTSP_UA = "AirPlay/550.10"
-        private const val COMMAND_UA = "AirPlay/960.13.1"
+        private const val RTSP_UA = "AirPlay/870.14.1"
+        private const val COMMAND_UA = "AirPlay/870.14.1"
         private const val LEGACY_UA = "MediaControl/1.0"
         private const val BPLIST_CT = "application/x-apple-binary-plist"
+        private const val NTP_EPOCH_OFFSET_SECONDS = 2_208_988_800L
+
+        internal fun buildNtpTimingReply(request: ByteArray, nowMs: Long = System.currentTimeMillis()): ByteArray {
+            val reply = ByteArray(32)
+            reply[0] = 0x80.toByte()
+            reply[1] = 0xD3.toByte()
+            reply[2] = if (request.size > 2) request[2] else 0
+            reply[3] = if (request.size > 3) request[3] else 0
+            // Bytes 4..7 stay 0; copy client transmit timestamp (24..31) into originate (8..15)
+            if (request.size >= 32) {
+                System.arraycopy(request, 24, reply, 8, 8)
+            }
+            val ntpSec = (nowMs / 1000L) + NTP_EPOCH_OFFSET_SECONDS
+            val ntpFrac = ((nowMs % 1000L) * 4_294_967_296L) / 1000L
+            writeBe32(reply, 16, ntpSec)
+            writeBe32(reply, 20, ntpFrac)
+            writeBe32(reply, 24, ntpSec)
+            writeBe32(reply, 28, ntpFrac)
+            return reply
+        }
+
+        private fun writeBe32(buf: ByteArray, offset: Int, value: Long) {
+            buf[offset] = ((value ushr 24) and 0xFFL).toByte()
+            buf[offset + 1] = ((value ushr 16) and 0xFFL).toByte()
+            buf[offset + 2] = ((value ushr 8) and 0xFFL).toByte()
+            buf[offset + 3] = (value and 0xFFL).toByte()
+        }
+
+        internal fun describeErrorBody(body: ByteArray): String {
+            if (body.isEmpty()) return ""
+            if (BinaryPlistCodec.isBinaryPlist(body)) {
+                val dict = runCatching { BinaryPlistCodec.decodeDict(body) }.getOrNull()
+                if (!dict.isNullOrEmpty()) {
+                    return ", body=${dict.entries.joinToString(",") { "${it.key}=${it.value}" }.take(160)}"
+                }
+            }
+            val text = body.toString(StandardCharsets.UTF_8).replace(Regex("""\s+"""), " ").trim()
+            return if (text.isNotEmpty()) ", body=${text.take(160)}" else ""
+        }
 
         internal fun parseFeatureBits(features: String?): Long {
             val raw = features?.trim().orEmpty()
@@ -431,7 +471,7 @@ internal class AirPlayCastTransport(
     @Volatile
     private var useCommandMode = false
     @Volatile
-    private var rcsStreamId = 1
+    private var rcsStreamIdStr: String = "1"
     @Volatile
     private var currentItemUuid = UUID.randomUUID().toString().uppercase(Locale.ROOT)
     @Volatile
@@ -457,6 +497,7 @@ internal class AirPlayCastTransport(
     private var feedbackJob: Job? = null
     private var pollJob: Job? = null
     private var positionTickerJob: Job? = null
+    private var timingJob: Job? = null
 
     override suspend fun load(media: CastMediaRequest, server: LocalCastMediaServer): Result<Unit> =
         withContext(Dispatchers.IO) {
@@ -1024,14 +1065,15 @@ internal class AirPlayCastTransport(
     }
 
     /**
-     * Exact tvOS 18–27 AirPlay 2 video setup sequence (with automatic fallback for older tvOS 13–17):
+     * Hardware-proven tvOS 18–27 AirPlay 2 video setup sequence:
      * 1) Enable HAP ChaCha20-Poly1305 control encryption.
-     * 2) RTSP SETUP with PTP timing (`timingPeerInfo` + `timingPeerList`), falling back to NTP if rejected.
+     * 2) Start local 32-byte UDP RTP-NTP timing responder and send NTP RTSP SETUP (fallback to PTP).
      * 3) Connect encrypted EventChannel (`Events-Salt`) BEFORE issuing play commands.
-     * 4) RTSP RECORD.
-     * 5) Encrypted GET /info -> register Remote Control Session (`type=130, controlType=1`).
-     * 6) Issue play queue commands via `POST /command` (or legacy `POST /play` if RCS unsupported).
-     * 7) Start `/feedback` keep-alive ONLY AFTER play commands finish (starting earlier drops tvOS 26!).
+     * 4) Best-effort `GET /info` over `RTSP/1.0` BEFORE `RECORD` (HTTP/1.1 after RECORD returns 403).
+     * 5) RTSP RECORD.
+     * 6) Register Remote Control Session (`type=130, controlType=1, channelID=$clientMac-RCS-1`).
+     * 7) Issue play queue commands via `POST /command` (or legacy `POST /play` if RCS unsupported).
+     * 8) Start `/feedback` keep-alive AFTER play commands finish.
      */
     private suspend fun setupAirPlay2SessionAndPlay(
         conn: AirPlayWireConnection,
@@ -1047,30 +1089,25 @@ internal class AirPlayCastTransport(
         controlConn = conn
         isAirPlay2Session = true
 
-        // 1. Try modern PTP video SETUP first (required on tvOS 18 / 26+ so playback & EventChannel stay alive!)
-        val peer = linkedMapOf<String, Any>(
-            "ID" to sessionCorrelationUuid,
-            "Addresses" to listOf(conn.localIp),
-            "DeviceType" to 0,
-            "SupportsClockPortMatchingOverride" to true,
-        )
-        val ptpSetupPayload = linkedMapOf<String, Any>(
-            "timingProtocol" to "PTP",
-            "timingPeerInfo" to peer,
-            "timingPeerList" to listOf(peer),
+        // 1. Bind local UDP RTP-NTP timing responder and run NTP SETUP (hardware-proven on tvOS 26/27)
+        val timingPort = startNtpTimingServer()
+        val ntpSetupPayload = linkedMapOf<String, Any>(
+            "deviceID" to clientMac,
             "sessionUUID" to setupSessionUuid,
             "sessionCorrelationUUID" to sessionCorrelationUuid,
-            "updateSessionRequest" to false,
-            "statsCollectionEnabled" to false,
-            "isMultiSelectAirPlay" to false,
-            "deviceID" to clientMac,
+            "timingPort" to timingPort,
+            "timingProtocol" to "NTP",
+            "isMultiSelectAirPlay" to true,
+            "groupContainsGroupLeader" to false,
             "macAddress" to clientMac,
             "model" to "iPhone14,3",
             "name" to "AW Anime",
+            "osBuildVersion" to "20F66",
             "osName" to "iPhone OS",
             "osVersion" to "16.5",
-            "osBuildVersion" to "20F66",
+            "senderSupportsRelay" to false,
             "sourceVersion" to "690.7.1",
+            "statsCollectionEnabled" to false,
         )
 
         var setupResp = try {
@@ -1079,34 +1116,38 @@ internal class AirPlayCastTransport(
                     conn = conn,
                     method = "SETUP",
                     uri = rtspUri(conn.localIp),
-                    bplistBody = ptpSetupPayload,
+                    bplistBody = ntpSetupPayload,
                 )
             }
         } catch (ex: Exception) {
-            throw IOException("[AirPlay2/SETUP-PTP] ${ex.message}", ex)
+            throw IOException("[AirPlay2/SETUP-NTP] ${ex.message}", ex)
         }
 
-        // Fall back to NTP SETUP only if an older non-PTP AirPlay 2 receiver rejected PTP
+        // Fallback to PTP SETUP only if a receiver explicitly rejected NTP
         if (setupResp.statusCode !in 200..299) {
-            val udpTiming = DatagramSocket(0)
-            timingSocket = udpTiming
-            val ntpSetupPayload = linkedMapOf<String, Any>(
-                "deviceID" to clientMac,
+            val peer = linkedMapOf<String, Any>(
+                "ID" to sessionCorrelationUuid,
+                "Addresses" to listOf(conn.localIp),
+                "DeviceType" to 0,
+                "SupportsClockPortMatchingOverride" to true,
+            )
+            val ptpSetupPayload = linkedMapOf<String, Any>(
+                "timingProtocol" to "PTP",
+                "timingPeerInfo" to peer,
+                "timingPeerList" to listOf(peer),
                 "sessionUUID" to setupSessionUuid,
                 "sessionCorrelationUUID" to sessionCorrelationUuid,
-                "timingPort" to udpTiming.localPort,
-                "timingProtocol" to "NTP",
-                "isMultiSelectAirPlay" to true,
-                "groupContainsGroupLeader" to false,
+                "updateSessionRequest" to false,
+                "statsCollectionEnabled" to false,
+                "isMultiSelectAirPlay" to false,
+                "deviceID" to clientMac,
                 "macAddress" to clientMac,
                 "model" to "iPhone14,3",
                 "name" to "AW Anime",
-                "osBuildVersion" to "20F66",
                 "osName" to "iPhone OS",
                 "osVersion" to "16.5",
-                "senderSupportsRelay" to false,
+                "osBuildVersion" to "20F66",
                 "sourceVersion" to "690.7.1",
-                "statsCollectionEnabled" to false,
             )
             setupResp = try {
                 ioMutex.withLock {
@@ -1114,11 +1155,11 @@ internal class AirPlayCastTransport(
                         conn = conn,
                         method = "SETUP",
                         uri = rtspUri(conn.localIp),
-                        bplistBody = ntpSetupPayload,
+                        bplistBody = ptpSetupPayload,
                     )
                 }
             } catch (ex: Exception) {
-                throw IOException("[AirPlay2/SETUP-NTP] ${ex.message}", ex)
+                throw IOException("[AirPlay2/SETUP-PTP] ${ex.message}", ex)
             }
             if (setupResp.statusCode !in 200..299) {
                 throw IOException("[AirPlay2/SETUP] Rifiutato (HTTP ${setupResp.statusCode}).")
@@ -1154,57 +1195,68 @@ internal class AirPlayCastTransport(
             }
         }
 
-        // 3. RTSP RECORD (before RCS setup, matching real iOS/tvOS sender order)
+        // 3. Best-effort GET /info over RTSP/1.0 BEFORE RECORD (HTTP/1.1 after RECORD gets 403 on tvOS 26/27)
+        runCatching {
+            ioMutex.withLock {
+                sendRtspLocked(conn = conn, method = "GET", uri = "/info")
+            }
+        }
+
+        // 4. RTSP RECORD
         runCatching {
             ioMutex.withLock {
                 sendRtspLocked(conn = conn, method = "RECORD", uri = rtspUri(conn.localIp))
             }
         }
 
-        // 4. Register Remote Control Session (type=130, controlType=1) to enable POST /command on tvOS 18–27
+        // 5. Register Remote Control Session (type=130, controlType=1, channelID=$clientMac-RCS-1)
         val rcsRegistered = setupRemoteControlSession(conn)
         useCommandMode = rcsRegistered
 
-        // 5. Issue play commands BEFORE starting /feedback (interleaved /feedback drops tvOS 26!)
+        // 6. Issue play commands BEFORE starting /feedback (interleaved /feedback drops tvOS 26)
         if (rcsRegistered) {
             sendAirPlay2CommandPlay(media = media, server = server, replacingPrevious = false)
         } else {
             sendAirPlay2LegacyPlay(media = media, server = server)
         }
 
-        // 6. Start periodic /feedback keep-alive AFTER play queue setup completed
+        // 7. Start periodic /feedback keep-alive AFTER play queue setup completed
         startFeedbackLoop()
     }
 
-    private suspend fun setupRemoteControlSession(conn: AirPlayWireConnection): Boolean {
-        val psi = runCatching {
-            val infoResp = ioMutex.withLock {
-                conn.sendRequest(
-                    method = "GET",
-                    uri = "/info",
-                    protocol = "HTTP/1.1",
-                    headers = linkedMapOf(
-                        "User-Agent" to COMMAND_UA,
-                        "Connection" to "keep-alive",
-                    ),
-                )
+    private fun startNtpTimingServer(): Int {
+        timingJob?.cancel()
+        runCatching { timingSocket?.close() }
+        val sock = DatagramSocket(0)
+        timingSocket = sock
+        timingJob = scope.launch {
+            val buf = ByteArray(64)
+            while (isActive && !closed && !sock.isClosed) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    if (pkt.length >= 32) {
+                        val reqCopy = pkt.data.copyOfRange(pkt.offset, pkt.offset + pkt.length)
+                        val reply = buildNtpTimingReply(reqCopy)
+                        sock.send(DatagramPacket(reply, reply.size, pkt.address, pkt.port))
+                    }
+                } catch (_: Exception) {
+                    if (sock.isClosed || closed) break
+                }
             }
-            if (infoResp.statusCode in 200..299 && BinaryPlistCodec.isBinaryPlist(infoResp.body)) {
-                BinaryPlistCodec.decodeDict(infoResp.body)["psi"]?.toString()?.takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
-        }.getOrNull()
+        }
+        return sock.localPort
+    }
 
-        val channelPrefix = psi ?: clientMac
+    private suspend fun setupRemoteControlSession(conn: AirPlayWireConnection): Boolean {
         val rcsPayload = linkedMapOf<String, Any>(
             "streams" to listOf(
                 linkedMapOf<String, Any>(
-                    "type" to 130,
-                    "controlType" to 1,
-                    "channelID" to "$channelPrefix-RCS-1",
                     "clientUUID" to UUID.randomUUID().toString().uppercase(Locale.ROOT),
                     "clientTypeUUID" to RCS_CLIENT_TYPE_UUID,
+                    "channelID" to "$clientMac-RCS-1",
+                    "controlType" to 1,
+                    "type" to 130,
                 )
             )
         )
@@ -1224,13 +1276,15 @@ internal class AirPlayCastTransport(
             val dict = BinaryPlistCodec.decodeDict(resp.body)
             val streams = dict["streams"] as? List<*>
             val firstStream = streams?.firstOrNull() as? Map<*, *> ?: return@runCatching false
-            rcsStreamId = (firstStream["streamID"] as? Number)?.toInt() ?: 1
+            rcsStreamIdStr = BinaryPlistCodec.formatUnsignedNumber(firstStream["streamID"]) ?: "1"
             true
         }.getOrDefault(false)
     }
 
     /**
      * Drives modern tvOS 18–27 video playback through `POST /command` play-queue commands.
+     * Uses the hardware-proven 4-key item dict first, falling back to 3-key file and macOS Safari
+     * streaming dicts if a receiver responds HTTP 400.
      */
     private suspend fun sendAirPlay2CommandPlay(
         media: CastMediaRequest,
@@ -1263,58 +1317,113 @@ internal class AirPlayCastTransport(
             }
         }
 
-        val startSecLong = (media.startPositionMs.coerceAtLeast(0L) / 1000L)
         val startSecDouble = (media.startPositionMs.coerceAtLeast(0L) / 1000.0)
-        val itemDict = linkedMapOf<String, Any>(
-            "uuid" to itemUuid,
-            "Content-Location" to targetUrl,
-            "mediaType" to "file",
-            "IsTLSEnabled" to targetUrl.startsWith("https://", ignoreCase = true),
-            "playbackRestrictions" to 0,
-            "referenceRestrictions" to 2,
-            "supportsIntegratedTimeline" to false,
-            "snapTimeToPausePlayback" to false,
-            "clientBundleID" to "com.carloj005.awanime",
-            "clientProcName" to "AWA",
-            // CRITICAL: tvOS closes the connection with no error if playerLoggingID exceeds 6 characters!
-            "playerLoggingID" to "P/AWA",
-            "playerItemLoggingID" to "I/AWA.01",
-            "Start-Position-Seconds" to startSecDouble,
-            "Start-Position" to linkedMapOf<String, Any>(
-                "flags" to 1,
-                "value" to startSecLong,
-                "epoch" to 0,
-                "timescale" to 1,
+        val zeroTime = linkedMapOf<String, Any>("flags" to 0, "value" to 0, "epoch" to 0, "timescale" to 0)
+        val insertCandidates = listOf<Map<String, Any>>(
+            // Primary: hardware-proven 4-key dict (robkochman@8144c77c & castcli@ec77df2)
+            linkedMapOf(
+                "type" to "insertPlayQueueItem",
+                "item" to linkedMapOf<String, Any>(
+                    "uuid" to itemUuid,
+                    "mediaType" to "file",
+                    "Content-Location" to targetUrl,
+                    "Start-Position-Seconds" to startSecDouble,
+                ),
+            ),
+            // Fallback A: minimal 3-key dict (PR #2846@8848ad3)
+            linkedMapOf(
+                "type" to "insertPlayQueueItem",
+                "item" to linkedMapOf<String, Any>(
+                    "uuid" to itemUuid,
+                    "mediaType" to "file",
+                    "Content-Location" to targetUrl,
+                ),
+            ),
+            // Fallback B: macOS Safari HLS streaming dict (PR #2941)
+            linkedMapOf(
+                "type" to "insertPlayQueueItem",
+                "item" to linkedMapOf<String, Any>(
+                    "uuid" to itemUuid,
+                    "Content-Location" to targetUrl,
+                    "mediaType" to "streaming",
+                    "playbackRestrictions" to 0,
+                    "referenceRestrictions" to 3,
+                    "supportsIntegratedTimeline" to false,
+                    "allowedCommonMediaClientDataKeys" to 0,
+                    "snapTimeToPausePlayback" to false,
+                    "clientBundleID" to "com.apple.WebKit.GPU",
+                    "timeToPausePlayback" to zeroTime,
+                    "timeToPauseBuffering" to zeroTime,
+                ),
             ),
         )
 
-        val commands = listOf<Pair<String, Map<String, Any>>>(
-            "insertPlayQueueItem" to linkedMapOf("type" to "insertPlayQueueItem", "item" to itemDict),
-            "setProperty(dateRange)" to linkedMapOf(
-                "type" to "setProperty",
-                "property" to "isInterestedInDateRange",
-                "value" to true,
-                "item" to linkedMapOf("uuid" to itemUuid),
-            ),
-            "setProperty(actionAtItemEnd)" to linkedMapOf(
-                "type" to "setProperty",
-                "property" to "actionAtItemEnd",
-                "value" to 1,
-            ),
-            "setRate(1.0)" to linkedMapOf(
-                "type" to "setRate",
-                "rate" to 1.0,
-            ),
-        )
-
-        for ((label, cmd) in commands) {
+        var insertResp: AirPlayWireMessage? = null
+        for (candidate in insertCandidates) {
             val resp = try {
-                ioMutex.withLock { sendCommandLocked(conn, cmd) }
+                ioMutex.withLock { sendCommandLocked(conn, candidate) }
             } catch (ex: Exception) {
-                throw IOException("[AirPlay2/CMD-$label] ${ex.message}", ex)
+                throw IOException("[AirPlay2/CMD-insertPlayQueueItem] ${ex.message}", ex)
             }
-            if (resp.statusCode !in 200..299) {
-                throw IOException("[AirPlay2/CMD-$label] Apple TV ha risposto HTTP ${resp.statusCode}.")
+            insertResp = resp
+            if (resp.statusCode in 200..299) break
+            if (resp.statusCode != 400) break
+        }
+        val finalInsert = insertResp ?: throw IOException("[AirPlay2/CMD-insertPlayQueueItem] Nessuna risposta.")
+        if (finalInsert.statusCode !in 200..299) {
+            val detail = describeErrorBody(finalInsert.body)
+            throw IOException(
+                "[AirPlay2/CMD-insertPlayQueueItem] HTTP ${finalInsert.statusCode} " +
+                    "(streamID=$rcsStreamIdStr$detail) — riprova o usa Browser Smart TV."
+            )
+        }
+
+        // Best-effort properties required before starting playback
+        runCatching {
+            ioMutex.withLock {
+                sendCommandLocked(
+                    conn,
+                    linkedMapOf(
+                        "type" to "setProperty",
+                        "property" to "isInterestedInDateRange",
+                        "value" to true,
+                        "item" to linkedMapOf("uuid" to itemUuid),
+                    ),
+                )
+            }
+        }
+        runCatching {
+            ioMutex.withLock {
+                sendCommandLocked(
+                    conn,
+                    linkedMapOf(
+                        "type" to "setProperty",
+                        "property" to "actionAtItemEnd",
+                        "value" to 1,
+                    ),
+                )
+            }
+        }
+
+        val rateResp = try {
+            ioMutex.withLock {
+                sendCommandLocked(conn, linkedMapOf("type" to "setRate", "rate" to 1.0))
+            }
+        } catch (ex: Exception) {
+            throw IOException("[AirPlay2/CMD-setRate] ${ex.message}", ex)
+        }
+        if (rateResp.statusCode !in 200..299) {
+            throw IOException("[AirPlay2/CMD-setRate] Apple TV ha risposto HTTP ${rateResp.statusCode}.")
+        }
+
+        // Ensure mid-episode resume works even on tvOS versions that ignore Start-Position-Seconds
+        if (media.startPositionMs >= 3_000L) {
+            val targetStartMs = media.startPositionMs
+            scope.launch {
+                delay(1_800L)
+                if (!closed && trackedPositionMs < 2_000L && currentItemUuid == itemUuid) {
+                    seekTo(targetStartMs)
+                }
             }
         }
 
@@ -1540,20 +1649,14 @@ internal class AirPlayCastTransport(
             server.updateMedia(media)
             return server.mp4RelayUrl() to false
         }
-        val hls = media.hlsUrl?.takeIf { it.isNotBlank() }
-        if (hls != null) {
-            if (!forceRelay && server.isDirectUrlAccessibleWithoutReferer(hls)) {
-                return hls to true
-            }
+        // Always route VixCloud online HLS/MP4 through LocalCastMediaServer so Apple TV AVPlayer
+        // gets proper .m3u8 URL extensions, 206 Range responses, and required VixCloud Referer headers.
+        if (!media.hlsUrl.isNullOrBlank()) {
             server.ensureStarted()
             server.updateMedia(media)
             return server.hlsRelayUrl() to false
         }
-        val mp4 = media.mp4Url?.takeIf { it.isNotBlank() }
-        if (mp4 != null) {
-            if (!forceRelay && server.isDirectUrlAccessibleWithoutReferer(mp4)) {
-                return mp4 to true
-            }
+        if (!media.mp4Url.isNullOrBlank()) {
             server.ensureStarted()
             server.updateMedia(media)
             return server.mp4RelayUrl() to false
@@ -1631,7 +1734,7 @@ internal class AirPlayCastTransport(
                                     "User-Agent" to COMMAND_UA,
                                     "X-Apple-Session-ID" to setupSessionUuid,
                                     "X-Apple-ProtocolVersion" to "1",
-                                    "X-Apple-StreamID" to rcsStreamId.toString(),
+                                    "X-Apple-StreamID" to rcsStreamIdStr,
                                 ),
                             )
                         }
@@ -1677,6 +1780,7 @@ internal class AirPlayCastTransport(
         positionTickerJob?.cancel()
         feedbackJob?.cancel()
         eventJob?.cancel()
+        timingJob?.cancel()
         pendingFullPairing?.conn?.close()
         pendingFullPairing = null
 
@@ -2077,7 +2181,7 @@ internal class AirPlayCastTransport(
             "Client-Instance" to dacpId,
             "X-Apple-ProtocolVersion" to "1",
             "X-Apple-Session-ID" to setupSessionUuid,
-            "X-Apple-StreamID" to rcsStreamId.toString(),
+            "X-Apple-StreamID" to rcsStreamIdStr,
         )
         return conn.sendRequest(
             method = "POST",

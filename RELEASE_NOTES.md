@@ -3,6 +3,11 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.4
+
+🛠️ Correzioni
+• Risolto l'errore HTTP 400 all'avvio video su Apple TV (tvOS 26+): aggiornato il formato del comando di riproduzione, aggiunto il server di sincronizzazione oraria per Apple TV, corretto il formato dei flussi video HLS locali e la gestione degli identificativi di sessione.
+
 ## v1.9.3
 
 🛠️ Correzioni

@@ -267,7 +267,7 @@ class V190CastAndResumeTest {
                 https://vixcloud.cc/playlist/804748/1080p.m3u8?token=abc
             """.trimIndent()
             val rewritten = server.rewriteM3u8Playlist(rawM3u8, "https://vixcloud.cc/playlist/804748")
-            assertTrue(rewritten.contains("/seg?i=1&p=1"))
+            assertTrue(rewritten.contains("/seg.m3u8?i=1&p=1"))
             assertFalse(rewritten.contains("vixcloud.cc"))
         } finally {
             server.stop()

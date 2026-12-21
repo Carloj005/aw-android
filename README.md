@@ -4,6 +4,11 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.4 — Fix `insertPlayQueueItem` HTTP 400 su Apple TV (tvOS 26.6+)
+- **Allineamento completo alle implementazioni tvOS 26/27 verificate su hardware (`AirPlayCastEngine.kt`, `BinaryPlistCodec.kt`, `LocalCastMediaServer.kt`)**:
+  - Sostituito il payload `insertPlayQueueItem` ridondante (14 chiavi con `Start-Position` + `Start-Position-Seconds` in conflitto) con il dizionario pulito a 4 chiavi (`uuid`, `mediaType`, `Content-Location`, `Start-Position-Seconds`) più fallback automatici a 3 chiavi e `mediaType=streaming`.
+  - Aggiunto risponditore UDP RTP-NTP da 32 byte per `SETUP` NTP (con fallback PTP), `GET /info` via `RTSP/1.0` prima di `RECORD`, `channelID=$clientMac-RCS-1` coerente col `deviceID`, supporto `uint64`/`uint32` senza segno per `X-Apple-StreamID` e instradamento HLS VixCloud via relay locale con estensione `.m3u8` esplicita (`/s/<token>/master.m3u8`, `/s/<token>/seg.m3u8`).
+
 ## Novità v1.9.3 — Protocollo Video AirPlay 2 Moderno per tvOS 18–26+ (`PTP` + `POST /command` + FCUP)
 - **Fix Timeout Post-Pairing su Apple TV con tvOS 18 / tvOS 26.6+ (`AirPlayCastEngine.kt`, `LocalCastMediaServer.kt`)**:
   - Implementata la nuova pipeline video AirPlay 2 introdotta nelle versioni recenti di tvOS: sessione `SETUP` con timing `PTP`, connessione `EventChannel` cifrato, registrazione Remote Control Session (`type=130`, `controlType=1`), avvio riproduzione tramite `POST /command` (`insertPlayQueueItem`, `setProperty`, `setRate` in doppio `bplist00`), avvio `/feedback` solo dopo la coda comandi e lettura stato live da `EventChannel` (evitando il vecchio `GET /playback-info` deprecato su tvOS 26).

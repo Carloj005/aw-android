@@ -2,6 +2,7 @@ package com.carloj005.awanime.data.cast
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -268,7 +269,11 @@ internal object BinaryPlistCodec {
             0x10 -> {
                 val byteLen = 1 shl low
                 if (pos + 1 + byteLen > bytes.size) throw IOException("Intero bplist00 troncato")
-                readBigEndianLong(bytes, pos + 1, byteLen)
+                if (byteLen == 16) {
+                    BigInteger(1, bytes.copyOfRange(pos + 1, pos + 17))
+                } else {
+                    readBigEndianLong(bytes, pos + 1, byteLen)
+                }
             }
             0x20 -> {
                 val byteLen = 1 shl low
@@ -338,6 +343,13 @@ internal object BinaryPlistCodec {
         }
         val value = readBigEndianLong(bytes, markerPos + 2, byteLen).toInt().coerceAtLeast(0)
         return value to (markerPos + 2 + byteLen)
+    }
+
+    fun formatUnsignedNumber(value: Any?): String? = when (value) {
+        is BigInteger -> value.toString()
+        is Long -> java.lang.Long.toUnsignedString(value)
+        is Number -> java.lang.Long.toUnsignedString(value.toLong())
+        else -> value?.toString()?.takeIf { it.isNotBlank() }
     }
 
     private fun readBigEndianLong(bytes: ByteArray, offset: Int, len: Int): Long {
