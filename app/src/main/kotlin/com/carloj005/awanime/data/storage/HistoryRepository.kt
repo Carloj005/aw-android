@@ -36,7 +36,30 @@ class HistoryRepository(
     }
 
     fun getEpisodeProgress(animeUniqueKey: String, episodeNum: String): EpisodeProgress? {
-        return getEntry(animeUniqueKey)?.episodesProgress?.get(episodeNum)
+        val entry = getEntry(animeUniqueKey) ?: return null
+        val trimmed = episodeNum.trim()
+        val numDouble = trimmed.toDoubleOrNull()
+        val exact = entry.episodesProgress[episodeNum]
+            ?: entry.episodesProgress.entries.firstOrNull { (k, _) ->
+                val kt = k.trim()
+                kt == trimmed || (numDouble != null && kt.toDoubleOrNull() == numDouble)
+            }?.value
+        if (exact != null) return exact
+
+        val headNum = entry.currentEpisodeNum.trim()
+        val headMatches = headNum.isNotEmpty() &&
+            (headNum == trimmed || (numDouble != null && headNum.toDoubleOrNull() == numDouble))
+        if (headMatches && (entry.progressMs > 0L || entry.completed)) {
+            return EpisodeProgress(
+                episodeNum = episodeNum,
+                videoId = entry.currentVideoId,
+                positionMs = if (entry.completed) 0L else entry.progressMs.coerceAtLeast(0L),
+                durationMs = entry.durationMs.coerceAtLeast(0L),
+                completed = entry.completed,
+                updatedAt = entry.updatedAt,
+            )
+        }
+        return null
     }
 
     fun updateProgress(

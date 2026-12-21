@@ -3,6 +3,16 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.0
+
+✨ Novità
+• Nuova funzione Trasmetti su TV integrata direttamente nel player: invia episodi e film su Android TV e Chromecast, Smart TV Samsung e LG (DLNA) e Apple TV (AirPlay) con streaming diretto a latenza minima.
+• Modalità universale Browser Smart TV integrata per qualsiasi televisore, console o PC sulla stessa rete Wi-Fi, anche per episodi scaricati offline.
+• Telecomando completo dal telefono con play/pausa, barra di avanzamento, cambio episodio diretto sulla TV, controllo volume e salvataggio automatico dei progressi.
+
+🛠️ Correzioni
+• Risolto il problema della ripresa episodi e film: uscendo e rientrando nello stesso episodio o film il video riparte ora esattamente dal secondo in cui ti eri fermato.
+
 ## v1.8.1
 
 🛠️ Correzioni

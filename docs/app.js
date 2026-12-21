@@ -1,12 +1,12 @@
 (() => {
   const REPO = "Carloj005/aw-android";
   const FALLBACK_RELEASE = {
-    tag_name: "v1.8.1",
-    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.8.1/AW-Anime-v1.8.1.apk",
-    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.8.1/AW-Anime-v1.8.1.apk.sha256",
-    size_mb: "4.6 MB",
+    tag_name: "v1.9.0",
+    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.0/AW-Anime-v1.9.0.apk",
+    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.0/AW-Anime-v1.9.0.apk.sha256",
+    size_mb: "4.7 MB",
     date: "Ultima release",
-    notes: "Fix caricamento sfondi banner e copertine con dominio CDN aggiornato automaticamente, finestra personalizzazione profilo bloccata contro chiusure accidentali allo scorrimento e anteprima sfondo live.",
+    notes: "Nuovo Casting diretto su Android TV/Chromecast, Samsung/LG Smart TV (DLNA), Apple TV (AirPlay) e Browser Smart TV con telecomando nel player, più fix completo della ripresa episodi e film dal punto esatto.",
   };
 
   // 1. Theme toggle (Dark / Light Material You)

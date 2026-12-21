@@ -613,7 +613,12 @@ fun resolveResumeTarget(
         )
     }
 
-    val matchedIdx = episodes.indexOfFirst { it.number == historyEntry.currentEpisodeNum }
+    val targetEpNum = historyEntry.currentEpisodeNum.trim()
+    val targetEpKey = targetEpNum.toDoubleOrNull()
+    val matchedIdx = episodes.indexOfFirst { ep ->
+        val n = ep.number.trim()
+        n == targetEpNum || (targetEpKey != null && n.toDoubleOrNull() == targetEpKey)
+    }
     if (matchedIdx < 0) {
         return ResumeTarget(
             episodeIndex = 0,
@@ -624,22 +629,40 @@ fun resolveResumeTarget(
         )
     }
 
+    fun savedUnfinishedPosFor(epNum: String): Long {
+        val trimmed = epNum.trim()
+        val keyDouble = trimmed.toDoubleOrNull()
+        val epProg = historyEntry.episodesProgress[epNum]
+            ?: historyEntry.episodesProgress.entries.firstOrNull { (k, _) ->
+                val kt = k.trim()
+                kt == trimmed || (keyDouble != null && kt.toDoubleOrNull() == keyDouble)
+            }?.value
+        return epProg?.takeIf { !it.completed }?.positionMs?.coerceAtLeast(0L) ?: 0L
+    }
+
     if (historyEntry.completed) {
         val hasNext = matchedIdx + 1 < episodes.size
         val targetIdx = if (hasNext) matchedIdx + 1 else matchedIdx
+        val targetEp = episodes[targetIdx]
+        val nextSavedPos = if (hasNext) savedUnfinishedPosFor(targetEp.number) else 0L
         return ResumeTarget(
             episodeIndex = targetIdx,
-            episode = episodes[targetIdx],
-            startPositionMs = 0L,
+            episode = targetEp,
+            startPositionMs = nextSavedPos,
             advancesToNextEpisode = hasNext,
             replaysCompletedLastEpisode = !hasNext,
         )
     }
 
+    val matchedEp = episodes[matchedIdx]
+    val resumePos = maxOf(
+        historyEntry.progressMs.coerceAtLeast(0L),
+        savedUnfinishedPosFor(matchedEp.number),
+    )
     return ResumeTarget(
         episodeIndex = matchedIdx,
-        episode = episodes[matchedIdx],
-        startPositionMs = historyEntry.progressMs.coerceAtLeast(0L),
+        episode = matchedEp,
+        startPositionMs = resumePos,
         advancesToNextEpisode = false,
         replaysCompletedLastEpisode = false,
     )

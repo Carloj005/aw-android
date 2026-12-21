@@ -33,6 +33,8 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
@@ -520,8 +522,10 @@ internal fun PlayerControlsOverlay(
     durationMs: Long,
     isSeeking: Boolean,
     sliderPosition: Float,
+    isCasting: Boolean = false,
     onBack: () -> Unit,
     onOpenEpisodeDrawer: () -> Unit,
+    onOpenCastPicker: () -> Unit = {},
     onCycleSpeed: () -> Unit,
     onCycleResize: () -> Unit,
     onEnterPip: () -> Unit,
@@ -558,8 +562,10 @@ internal fun PlayerControlsOverlay(
                 hasMultipleEpisodes = hasMultipleEpisodes,
                 speedLabel = speedLabel,
                 resizeLabel = resizeLabel,
+                isCasting = isCasting,
                 onBack = onBack,
                 onOpenEpisodeDrawer = onOpenEpisodeDrawer,
+                onOpenCastPicker = onOpenCastPicker,
                 onCycleSpeed = onCycleSpeed,
                 onCycleResize = onCycleResize,
                 onEnterPip = onEnterPip,
@@ -603,8 +609,10 @@ private fun PlayerTopBar(
     hasMultipleEpisodes: Boolean,
     speedLabel: String,
     resizeLabel: String,
+    isCasting: Boolean,
     onBack: () -> Unit,
     onOpenEpisodeDrawer: () -> Unit,
+    onOpenCastPicker: () -> Unit,
     onCycleSpeed: () -> Unit,
     onCycleResize: () -> Unit,
     onEnterPip: () -> Unit,
@@ -668,6 +676,13 @@ private fun PlayerTopBar(
         )
         Spacer(Modifier.width(6.dp))
 
+        IconButton(onClick = onOpenCastPicker) {
+            Icon(
+                imageVector = if (isCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                contentDescription = "Trasmetti su TV",
+                tint = if (isCasting) MaterialTheme.colorScheme.primary else Color.White,
+            )
+        }
         IconButton(onClick = onEnterPip) {
             Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture-in-Picture", tint = Color.White)
         }

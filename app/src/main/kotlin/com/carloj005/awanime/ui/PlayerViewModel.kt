@@ -8,6 +8,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.carloj005.awanime.AwAnimeApp
+import com.carloj005.awanime.data.cast.CastDevice
+import com.carloj005.awanime.data.cast.CastManager
+import com.carloj005.awanime.data.cast.CastMediaRequest
+import com.carloj005.awanime.data.cast.CastProtocol
 import com.carloj005.awanime.data.model.AnimeItem
 import com.carloj005.awanime.data.model.EpisodeItem
 import com.carloj005.awanime.data.model.SkipKind
@@ -58,6 +62,7 @@ class PlayerViewModel(
     private val downloadRepo: DownloadRepository,
     private val syncMetaRepo: SyncMetadataRepository? = null,
     val mediaHttpClient: OkHttpClient,
+    val castManager: CastManager? = null,
 ) : ViewModel() {
 
     companion object {
@@ -73,6 +78,7 @@ class PlayerViewModel(
                     downloadRepo = container.downloadRepository,
                     syncMetaRepo = container.syncMetadataRepository,
                     mediaHttpClient = container.httpClients.mediaClient,
+                    castManager = container.castManager,
                 )
             }
         }
@@ -86,14 +92,31 @@ class PlayerViewModel(
     private var activeRequestKey: String? = null
 
     fun initializeRequest(request: PlayerLaunchRequest) {
-        val key = "${request.anime.uniqueKey}_${request.startIndex}_${request.episodes.size}"
+        val key = "${request.launchId}_${request.anime.uniqueKey}_${request.startIndex}_${request.episodes.size}"
         if (activeRequestKey == key) return
         activeRequestKey = key
+        val safeIdx = request.startIndex.coerceIn(0, request.episodes.lastIndex)
+        val ep = request.episodes[safeIdx]
+        val resolvedStartMs = if (request.startPositionMs > 0L) {
+            request.startPositionMs
+        } else {
+            val saved = historyRepo.getEpisodeProgress(request.anime.uniqueKey, ep.number)
+            if (saved != null && !saved.completed) saved.positionMs.coerceAtLeast(0L) else 0L
+        }
         _state.value = PlayerSessionState(
-            currentIndex = request.startIndex.coerceIn(0, request.episodes.lastIndex),
-            pendingSeekMs = request.startPositionMs,
+            currentIndex = safeIdx,
+            pendingSeekMs = resolvedStartMs,
         )
         resolveCurrentEpisode(request, resetAutoRefresh = true)
+    }
+
+    fun resetSession() {
+        resolveJob?.cancel()
+        skipFallbackJob?.cancel()
+        resolveJob = null
+        skipFallbackJob = null
+        activeRequestKey = null
+        _state.value = PlayerSessionState()
     }
 
     fun currentEpisode(request: PlayerLaunchRequest): EpisodeItem {
@@ -214,7 +237,7 @@ class PlayerViewModel(
             releasedEpisodes = maxOf(request.anime.releasedEpisodes, if (_state.value.isLocalOfflineStream) 0 else request.episodes.size),
         )
         val safePos = if (forceCompleted && durationMs > 0L) durationMs else positionMs.coerceAtLeast(0L)
-        if (durationMs > 0L || safePos > MIN_PERSIST_POSITION_MS) {
+        if (forceCompleted || safePos >= MIN_PERSIST_POSITION_MS) {
             historyRepo.updateProgress(
                 anime = enrichedAnime,
                 episodeNum = ep.number,
@@ -224,6 +247,105 @@ class PlayerViewModel(
                 isAtLatestEpisode = isAtLatestEpisode,
             )
         }
+    }
+
+    suspend fun resolveDirectMp4Url(request: PlayerLaunchRequest): String? {
+        val existingMp4 = _state.value.streamCandidates
+            .firstOrNull { !it.isHls && it.url.startsWith("https://", ignoreCase = true) }
+            ?.url
+        if (!existingMp4.isNullOrBlank()) return existingMp4
+        val ep = currentEpisode(request)
+        return runCatchingCancellable {
+            client.resolveDirectDownload(request.anime.id, ep.videoId).url
+        }.getOrNull()
+    }
+
+    fun castCurrentEpisodeToDevice(
+        device: CastDevice,
+        request: PlayerLaunchRequest,
+        startPositionMs: Long,
+        durationMs: Long,
+    ) {
+        val mgr = castManager ?: return
+        viewModelScope.launch {
+            val media = buildCastMediaRequest(
+                request = request,
+                startPositionMs = startPositionMs,
+                durationMs = durationMs,
+                needMp4Fallback = device.protocol == CastProtocol.DLNA || device.protocol == CastProtocol.WEB_RECEIVER,
+            )
+            mgr.connectAndCast(device, media)
+        }
+    }
+
+    fun startWebCastForCurrentEpisode(
+        request: PlayerLaunchRequest,
+        startPositionMs: Long,
+        durationMs: Long,
+    ) {
+        val mgr = castManager ?: return
+        viewModelScope.launch {
+            val media = buildCastMediaRequest(
+                request = request,
+                startPositionMs = startPositionMs,
+                durationMs = durationMs,
+                needMp4Fallback = true,
+            )
+            mgr.startWebReceiverSession(media)
+        }
+    }
+
+    fun reloadCurrentEpisodeOnActiveCast(
+        request: PlayerLaunchRequest,
+        startPositionMs: Long,
+        durationMs: Long,
+    ) {
+        val mgr = castManager ?: return
+        val activeProto = mgr.state.value.activeDevice?.protocol ?: return
+        viewModelScope.launch {
+            val media = buildCastMediaRequest(
+                request = request,
+                startPositionMs = startPositionMs,
+                durationMs = durationMs,
+                needMp4Fallback = activeProto == CastProtocol.DLNA || activeProto == CastProtocol.WEB_RECEIVER,
+            )
+            mgr.loadMediaOnActiveDevice(media)
+        }
+    }
+
+    private suspend fun buildCastMediaRequest(
+        request: PlayerLaunchRequest,
+        startPositionMs: Long,
+        durationMs: Long,
+        needMp4Fallback: Boolean,
+    ): CastMediaRequest {
+        val st = _state.value
+        val ep = currentEpisode(request)
+        val localFile = if (st.isLocalOfflineStream) {
+            downloadRepo.getLocalFileIfReady(request.anime.id, request.anime.isDub, ep.number)?.absolutePath
+        } else {
+            null
+        }
+        val hlsUrl = st.streamCandidates
+            .firstOrNull { it.isHls && it.url.startsWith("https://", ignoreCase = true) }
+            ?.url
+        var mp4Url = st.streamCandidates
+            .firstOrNull { !it.isHls && it.url.startsWith("https://", ignoreCase = true) }
+            ?.url
+        if (localFile == null && mp4Url == null && needMp4Fallback) {
+            mp4Url = resolveDirectMp4Url(request)
+        }
+        return CastMediaRequest(
+            title = request.anime.title,
+            subtitle = "Episodio ${ep.number}",
+            posterUrl = request.anime.displayImageUrl,
+            hlsUrl = hlsUrl,
+            mp4Url = mp4Url,
+            localFilePath = localFile,
+            referer = st.referer,
+            startPositionMs = startPositionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+        )
     }
 
     fun getHistoryEntry(animeUniqueKey: String) = historyRepo.getEntry(animeUniqueKey)

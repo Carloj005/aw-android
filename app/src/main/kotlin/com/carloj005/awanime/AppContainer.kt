@@ -1,6 +1,7 @@
 package com.carloj005.awanime
 
 import android.content.Context
+import com.carloj005.awanime.data.cast.CastManager
 import com.carloj005.awanime.data.network.AnimeUnityClient
 import com.carloj005.awanime.data.network.HttpClients
 import com.carloj005.awanime.data.network.NetworkMonitor
@@ -68,5 +69,9 @@ class AppContainer(context: Context) {
         context = appContext,
         sharedDispatcher = httpClients.sharedDispatcher,
         dns = httpClients.dohDns,
+    )
+    val castManager = CastManager(
+        context = appContext,
+        mediaHttpClient = httpClients.mediaClient,
     )
 }

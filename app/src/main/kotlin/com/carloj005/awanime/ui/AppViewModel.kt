@@ -155,6 +155,7 @@ data class PlayerLaunchRequest(
     val episodes: List<EpisodeItem>,
     val startIndex: Int,
     val startPositionMs: Long,
+    val launchId: Long = System.nanoTime(),
 )
 
 data class UpdateUiState(
@@ -1457,7 +1458,8 @@ class AppViewModel(
                     )
                 }
             }
-            val target = resolveResumeTarget(loadedEps, entry) ?: return@launch
+            val latestEntry = historyRepo.getEntry(fullAnime.uniqueKey) ?: entry
+            val target = resolveResumeTarget(loadedEps, latestEntry) ?: return@launch
             _activePlayer.value = PlayerLaunchRequest(
                 anime = fullAnime,
                 episodes = loadedEps,
@@ -1486,6 +1488,7 @@ class AppViewModel(
     fun closePlayer() {
         val closingKey = _activePlayer.value?.anime?.uniqueKey
         _activePlayer.value = null
+        viewModelScope.launch { historyRepo.flush() }
         if (closingKey != null) {
             syncMetaRepo.recordTrackerActive(closingKey)
         }

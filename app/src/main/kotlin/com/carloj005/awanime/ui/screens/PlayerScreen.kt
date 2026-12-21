@@ -65,6 +65,8 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.carloj005.awanime.data.cast.CastPlaybackState
+import com.carloj005.awanime.data.cast.CastSessionUiState
 import com.carloj005.awanime.data.integrations.SuiteTvIntegration
 import com.carloj005.awanime.data.model.AnimeStatus
 import com.carloj005.awanime.data.model.AppSettings
@@ -173,6 +175,10 @@ fun PlayerScreen(
     }
 
     val session by playerVm.state.collectAsStateWithLifecycle()
+    val castManager = playerVm.castManager
+    val castState by (castManager?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(CastSessionUiState()) })
+        .collectAsStateWithLifecycle()
+    val isCastingActive = castState.activeDevice != null
     val currentEpisode = playerVm.currentEpisode(request)
     val hasNextEpisode = session.currentIndex + 1 < request.episodes.size
 
@@ -181,6 +187,7 @@ fun PlayerScreen(
     var isScreenLocked by remember { mutableStateOf(false) }
     var showUnlockPill by remember { mutableStateOf(false) }
     var episodeDrawerOpen by remember { mutableStateOf(false) }
+    var castPickerOpen by remember { mutableStateOf(false) }
 
     var outroCountdownCancelled by remember(session.currentIndex) { mutableStateOf(false) }
     var outroCountdownSeconds by remember(session.currentIndex) { mutableIntStateOf(5) }
@@ -260,21 +267,60 @@ fun PlayerScreen(
 
     val latestRequest by rememberUpdatedState(request)
     val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestPositionMs by rememberUpdatedState(positionMs)
     val latestOnPlayingChanged by rememberUpdatedState(onPlayingStateChanged)
 
+    var readyForGeneration by remember { mutableIntStateOf(-1) }
+    var appliedSeekForGeneration by remember { mutableIntStateOf(-1) }
+
     fun persistNow(forceCompleted: Boolean = false) {
+        val liveCast = castManager?.state?.value
+        if (liveCast?.activeDevice != null) {
+            val tvDur = liveCast.durationMs.takeIf { it > 0L } ?: latestDurationMs
+            val tvPos = liveCast.positionMs.coerceAtLeast(0L)
+            if (forceCompleted || tvPos >= 2_000L) {
+                playerVm.persistProgress(
+                    request = latestRequest,
+                    positionMs = tvPos,
+                    durationMs = tvDur,
+                    forceCompleted = forceCompleted,
+                )
+            }
+            return
+        }
+        val curGen = playerVm.state.value.preparedGeneration
+        val isReady = readyForGeneration == curGen && curGen > 0
+        if (!forceCompleted && !isReady) return
         val dur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
+        val pos = maxOf(
+            exoPlayer.currentPosition.coerceAtLeast(0L),
+            if (isReady) latestPositionMs.coerceAtLeast(0L) else 0L,
+        )
         playerVm.persistProgress(
             request = latestRequest,
-            positionMs = exoPlayer.currentPosition,
+            positionMs = pos,
             durationMs = dur,
             forceCompleted = forceCompleted,
         )
     }
 
     fun switchToEpisode(newIndex: Int) {
-        val dur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
-        if (playerVm.switchEpisode(newIndex, latestRequest, exoPlayer.currentPosition, dur)) {
+        val curGen = playerVm.state.value.preparedGeneration
+        val isReady = readyForGeneration == curGen && curGen > 0
+        val dur = if (isCastingActive) {
+            castState.durationMs.takeIf { it > 0L } ?: latestDurationMs
+        } else {
+            exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
+        }
+        val pos = if (isCastingActive) {
+            castState.positionMs.coerceAtLeast(0L)
+        } else if (isReady) {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        if (playerVm.switchEpisode(newIndex, latestRequest, pos, dur)) {
+            readyForGeneration = -1
             exoPlayer.stop()
             episodeDrawerOpen = false
             outroCountdownCancelled = false
@@ -316,9 +362,32 @@ fun PlayerScreen(
         )
     }
 
-    // Bind newly resolved stream candidate onto ExoPlayer
+    // Pause local ExoPlayer while actively casting to an external TV
+    LaunchedEffect(isCastingActive) {
+        if (isCastingActive) {
+            exoPlayer.pause()
+            latestOnPlayingChanged(false)
+        }
+    }
+
+    // Persist TV progress and auto-advance episode on TV when finished
+    LaunchedEffect(castState.playbackState, castState.positionMs, isCastingActive) {
+        if (!isCastingActive) return@LaunchedEffect
+        if (castState.playbackState == CastPlaybackState.ENDED) {
+            persistNow(forceCompleted = true)
+            val curIdx = playerVm.state.value.currentIndex
+            if (curIdx + 1 < latestRequest.episodes.size) {
+                switchToEpisode(curIdx + 1)
+            }
+        } else if (castState.positionMs >= 5_000L && (castState.positionMs / 1000L) % 6L == 0L) {
+            persistNow()
+        }
+    }
+
+    // Bind newly resolved stream candidate onto ExoPlayer (or reload directly on active TV if casting)
     LaunchedEffect(session.preparedGeneration) {
         val cand = session.activeCandidate ?: return@LaunchedEffect
+        readyForGeneration = -1
         if (!session.isLocalOfflineStream) {
             val ref = session.referer.ifBlank { "https://vixcloud.cc/" }
             val origin = ref.trimEnd('/')
@@ -326,11 +395,17 @@ fun PlayerScreen(
                 mapOf("Referer" to ref, "Origin" to origin)
             )
         }
-        exoPlayer.setMediaItem(buildMediaItem(cand))
-        exoPlayer.prepare()
-        if (session.pendingSeekMs > 0L) exoPlayer.seekTo(session.pendingSeekMs)
+        val startPosMs = session.pendingSeekMs.coerceAtLeast(0L)
+        positionMs = startPosMs
+        exoPlayer.setMediaItem(buildMediaItem(cand), startPosMs)
         exoPlayer.playbackParameters = PlaybackParameters(speeds[speedIdx])
-        exoPlayer.playWhenReady = true
+        exoPlayer.prepare()
+        if (isCastingActive) {
+            exoPlayer.playWhenReady = false
+            playerVm.reloadCurrentEpisodeOnActiveCast(latestRequest, startPosMs, latestDurationMs)
+        } else {
+            exoPlayer.playWhenReady = true
+        }
     }
 
     DisposableEffect(exoPlayer) {
@@ -338,7 +413,18 @@ fun PlayerScreen(
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
+                    val curState = playerVm.state.value
+                    val curGen = curState.preparedGeneration
+                    readyForGeneration = curGen
+                    val targetSeek = curState.pendingSeekMs
+                    if (targetSeek >= 3_000L && appliedSeekForGeneration != curGen) {
+                        appliedSeekForGeneration = curGen
+                        if (exoPlayer.currentPosition < 2_000L) {
+                            exoPlayer.seekTo(targetSeek)
+                        }
+                    }
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 }
                 if (state == Player.STATE_ENDED) {
                     persistNow(forceCompleted = true)
@@ -377,7 +463,12 @@ fun PlayerScreen(
             exoPlayer.removeListener(listener)
             latestOnPlayingChanged(false)
             persistNow()
+            castManager?.stopDiscovery()
+            if (castManager?.state?.value?.activeDevice != null) {
+                castManager.disconnect()
+            }
             exoPlayer.release()
+            playerVm.resetSession()
         }
     }
 
@@ -455,10 +546,10 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(exoPlayer, session.currentIndex) {
+    LaunchedEffect(exoPlayer, session.currentIndex, isCastingActive) {
         var tick = 0
         while (true) {
-            if (!isSeeking) {
+            if (!isSeeking && !isCastingActive && readyForGeneration == session.preparedGeneration && session.preparedGeneration > 0) {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 if (durationMs > 0L) {
@@ -466,7 +557,7 @@ fun PlayerScreen(
                 }
             }
             tick++
-            if (tick % 12 == 0 && exoPlayer.isPlaying) persistNow()
+            if (tick % 12 == 0 && !isCastingActive && exoPlayer.isPlaying) persistNow()
             delay(PROGRESS_POLL_INTERVAL_MS)
         }
     }
@@ -711,7 +802,7 @@ fun PlayerScreen(
         }
 
         PlayerControlsOverlay(
-            visible = controlsVisible && !isScreenLocked && !episodeDrawerOpen && !isInPipMode && session.errorMessage == null,
+            visible = controlsVisible && !isScreenLocked && !episodeDrawerOpen && !isInPipMode && !isCastingActive && session.errorMessage == null,
             animeTitle = request.anime.title,
             episodeNumber = currentEpisode.number,
             qualityBadge = session.qualityBadge,
@@ -726,11 +817,16 @@ fun PlayerScreen(
             durationMs = durationMs,
             isSeeking = isSeeking,
             sliderPosition = sliderPosition,
+            isCasting = isCastingActive,
             onBack = {
                 persistNow()
                 onClose()
             },
             onOpenEpisodeDrawer = { episodeDrawerOpen = true },
+            onOpenCastPicker = {
+                castPickerOpen = true
+                castManager?.startDiscovery()
+            },
             onCycleSpeed = {
                 speedIdx = (speedIdx + 1) % speeds.size
                 exoPlayer.playbackParameters = PlaybackParameters(speeds[speedIdx])
@@ -761,6 +857,85 @@ fun PlayerScreen(
                 isSeeking = false
             },
         )
+
+        if (isCastingActive && !isInPipMode) {
+            ActiveCastRemoteOverlay(
+                animeTitle = request.anime.title,
+                episodeNumber = currentEpisode.number,
+                posterUrl = request.anime.displayImageUrl,
+                castState = castState,
+                hasPreviousEpisode = session.currentIndex > 0,
+                hasNextEpisode = hasNextEpisode,
+                onBack = {
+                    persistNow()
+                    onClose()
+                },
+                onOpenDevicePicker = {
+                    castPickerOpen = true
+                    castManager?.startDiscovery()
+                },
+                onTogglePlayPause = { castManager?.togglePlayPause() },
+                onSeekTo = { target -> castManager?.seekTo(target) },
+                onRewind10 = { castManager?.seekTo((castState.positionMs - SEEK_DELTA_MS).coerceAtLeast(0L)) },
+                onForward10 = {
+                    val maxPos = if (castState.durationMs > 1_000L) castState.durationMs - 1_000L else Long.MAX_VALUE
+                    castManager?.seekTo((castState.positionMs + SEEK_DELTA_MS).coerceIn(0L, maxPos))
+                },
+                onPreviousEpisode = { switchToEpisode(session.currentIndex - 1) },
+                onNextEpisode = { switchToEpisode(session.currentIndex + 1) },
+                onVolumeChange = { vol -> castManager?.setVolume(vol) },
+                onDisconnect = {
+                    val resumeMs = castState.positionMs.coerceAtLeast(0L)
+                    persistNow()
+                    castManager?.disconnect()
+                    if (resumeMs > 0L) {
+                        exoPlayer.seekTo(resumeMs)
+                        positionMs = resumeMs
+                    }
+                    exoPlayer.playWhenReady = true
+                },
+            )
+        }
+
+        if (castPickerOpen) {
+            CastDevicePickerBottomSheet(
+                castState = castState,
+                onRescan = { castManager?.startDiscovery() },
+                onSelectDevice = { device ->
+                    val startPos = if (isCastingActive) castState.positionMs else positionMs
+                    val dur = if (isCastingActive) castState.durationMs else durationMs
+                    playerVm.castCurrentEpisodeToDevice(
+                        device = device,
+                        request = latestRequest,
+                        startPositionMs = startPos,
+                        durationMs = dur,
+                    )
+                },
+                onStartWebReceiver = {
+                    val startPos = if (isCastingActive) castState.positionMs else positionMs
+                    val dur = if (isCastingActive) castState.durationMs else durationMs
+                    playerVm.startWebCastForCurrentEpisode(
+                        request = latestRequest,
+                        startPositionMs = startPos,
+                        durationMs = dur,
+                    )
+                },
+                onDisconnect = {
+                    val resumeMs = castState.positionMs.coerceAtLeast(0L)
+                    persistNow()
+                    castManager?.disconnect()
+                    if (resumeMs > 0L) {
+                        exoPlayer.seekTo(resumeMs)
+                        positionMs = resumeMs
+                    }
+                    exoPlayer.playWhenReady = true
+                },
+                onDismiss = {
+                    castPickerOpen = false
+                    castManager?.stopDiscovery()
+                },
+            )
+        }
 
         PlayerEpisodeDrawer(
             visible = episodeDrawerOpen && !isInPipMode,

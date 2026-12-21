@@ -4,6 +4,16 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.0 — Casting Multi-Protocollo su Smart TV & Fix Ripresa Episodi (Issues #11, #12)
+- **Casting su Dispositivi Esterni a Latenza Minima (`data/cast/` + `CastOverlays.kt`, Issue #11)**:
+  - **Android TV / Google TV / Chromecast (`ChromecastCastEngine`)**: protocollo nativo Google Cast v2 su TLS LAN (senza SDK esterni pesanti) con invio diretto dello stream HTTPS 1080p HLS (latenza relay ~0ms).
+  - **Samsung Smart TV (Tizen), LG webOS, Sony, Philips, Kodi (`DlnaCastEngine`)**: discovery SSDP + controllo UPnP/DLNA AVTransport & RenderingControl con relay HTTP `Range` zero-transcode (`LocalCastMediaServer`).
+  - **Apple TV & TV AirPlay (`AirPlayCastEngine`)**: discovery mDNS `_airplay._tcp.` + streaming diretto HTTPS 1080p HLS verso AVPlayer nativo (con guida chiara se AirPlay 2 richiede PIN) + **Browser Smart TV** universale (`/tv/<code>`) utilizzabile su qualsiasi TV/console/PC sulla stessa rete Wi-Fi, anche per download offline.
+  - Telecomando TV dedicato nel player (play/pausa, seek, `-10s/+10s`, cambio episodio su TV, volume TV, sincronizzazione automatica cronologia e ripresa sul telefono alla disconnessione).
+- **Fix Ripresa Episodi e Film (`PlayerViewModel`, `PlayerScreen`, `HistoryRepository`, Issue #12)**:
+  - Identificativo univoco `PlayerLaunchRequest.launchId` + `PlayerViewModel.resetSession()` su chiusura del player (elimina il riuso dello stato stantio con `pendingSeekMs = 0L` al rientro sullo stesso episodio/film).
+  - Seek ufficiale Media3 `setMediaItem(item, startPosMs)` + fallback `STATE_READY`, guardia `persistProgress` anti-azzeramento durante buffering/uscita rapida e lookup normalizzato su `HistoryRepository.getEpisodeProgress` / `resolveResumeTarget`.
+
 ## Novità v1.8.0 — Redesign UI Completo, Fix Discrepanze Suite TV & Audit Sicurezza/Bug
 - **Interfaccia Riordinata e Pulita (Material You 3)**:
   - Scala tipografica completa (`ui/theme/Type.kt`), 4ª tab ripristinata come **Libreria** con top-bar compatta e `PrimaryTabRow` a 2 sezioni (`Libreria (N)` | `Profilo & Stats`) così gli anime sono subito visibili sopra la piega.
