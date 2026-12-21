@@ -7,7 +7,7 @@ Project instructions and engineering invariants for Antigravity / AI coding agen
 - **Stack**: Kotlin 2.3, Jetpack Compose, Material You 3 Expressive, Media3 ExoPlayer (HLS/MP4), OkHttp 4, Coil 2, WorkManager 2.10, `kotlinx.serialization`, `kotlinx.coroutines`.
 - **SDK & Build**: `minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`, `buildToolsVersion = "36.1.0"`, **JDK 21** (`jvmToolchain(21)`), AGP `9.0.1` (R8 Full Mode enabled for release).
 - **Website (GitHub Pages)**: Served from `main:/docs` at `https://carloj005.github.io/aw-android/` (`docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/favicon.svg`, `docs/.nojekyll`).
-- **Latest baseline**: `v1.9.0` (`versionCode = 22`).
+- **Latest baseline**: `v1.9.1` (`versionCode = 23`).
 
 ## 2. Architecture Map
 All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
@@ -33,7 +33,7 @@ All source files live under `app/src/main/kotlin/com/carloj005/awanime/`:
   - `AnimeUnityDeepLink.kt`: Security-validated parser for `animeunity.*` links (`/anime/<id>-<slug>`, `/anime/<id>-<slug>/<videoId>`, `/calendario`, `/archivio`, `/top-anime`) + `ACTION_APP_OPEN_BY_DEFAULT_SETTINGS` helper.
   - `SuiteTvIntegration.kt` + `ProfileCardShareHelper.kt`: Native Suite TV app launch (`com.nicolasbordeaux.suitetv`, web fallback if uninstalled), native bidirectional Suite TV `.zip`/`.ndjson`/Trakt sync (`profile.json`, unstarted/snoozed/`titleRatings`, ARM slug & macron fallback), and `1080x1350` PNG profile card share via `FileProvider`.
   - `BugReportHelper.kt`: Pre-filled GitHub Issue URL builder and clipboard diagnostic report generator (zero PII).
-- `data/cast/`: `CastModels.kt`, `LanNetworkUtils.kt` (RFC1918 private LAN IPv4 validation + raw-socket LAN HTTP preserving global `cleartextTrafficPermitted="false"`), `LocalCastMediaServer.kt` (zero-transcode tokenized Range/HLS relay + `/tv/<code>` Smart TV Web Receiver), `ChromecastCastEngine.kt` (pure-Kotlin Cast v2 TLS/protobuf), `DlnaCastEngine.kt` (SSDP + UPnP AVTransport/RenderingControl), `AirPlayCastEngine.kt` (mDNS + AirPlay HTTP), `CastManager.kt`.
+- `data/cast/`: `CastModels.kt`, `LanNetworkUtils.kt` (RFC1918 private LAN IPv4 validation + raw-socket LAN HTTP preserving global `cleartextTrafficPermitted="false"`), `LocalCastMediaServer.kt` (zero-transcode tokenized Range/HLS relay + `/tv/<code>` Smart TV Web Receiver), `ChromecastCastEngine.kt` (pure-Kotlin Cast v2 TLS/protobuf), `DlnaCastEngine.kt` (SSDP + UPnP AVTransport/RenderingControl), `AirPlayHapCrypto.kt` (RFC 8439 ChaCha20-Poly1305 + HAP 1024-byte framing + HKDF-SHA512 + TLV8 + 3072-bit SRP-6a), `BinaryPlistCodec.kt` (`bplist00`), `AirPlayCastEngine.kt` (AirPlay 2 HAP Transient/PIN + EventChannel + persistent AirPlay 1 fallback), `CastManager.kt`.
 - `data/update/AppUpdater.kt`: Fail-closed GitHub Releases updater enforcing HTTPS, exact 4 GitHub hosts, mandatory `.apk.sha256` match, and mandatory APK signing certificate match against installed app.
 - `ui/`: `AppViewModel.kt`, `PlayerViewModel.kt`, `screens/` (`OnboardingScreen`, `HomeScreen`, `CalendarScreen`, `SearchScreen`, `DetailScreen`, `HistoryScreen` (`Libreria` + `Profilo & Stats` subtabs), `DownloadsScreen` (grouped by series), `SettingsScreen` (4 categorized preference groups), `PlayerScreen`, `PlayerOverlays`), `components/` (`AnimeCards.kt`, `CloudAccountComponents.kt`, `ProfileComponents.kt`), `theme/` (`Theme.kt`, `Type.kt`).
 - `util/CoroutineUtils.kt`: `runCatchingCancellable` (always rethrows `CancellationException`).

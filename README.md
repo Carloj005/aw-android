@@ -4,6 +4,13 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.1 — Supporto Completo AirPlay 2 (Apple TV tvOS 13–18+) & Diagnostica Cast
+- **AirPlay 2 Completo in Pure-Kotlin (`AirPlayHapCrypto.kt`, `BinaryPlistCodec.kt`, `AirPlayCastEngine.kt`)**:
+  - Implementato handshake completo **HAP Transient Pairing** (M1–M4, `SRP-6a` 3072-bit `SHA-512` con PIN `3939`, `HKDF-SHA512`, cifratura **ChaCha20-Poly1305** a frame 1024 byte, `RTSP/1.0 SETUP`, `EventChannel` cifrato, `/feedback`, `RECORD`, `POST /play` in `bplist00` e `POST /rate?value=1.000000`) compatibile con tutte le Apple TV moderne (tvOS 13–18+) e fallback persistente AirPlay 1.
+  - **Prompt PIN / Password interattivo (`AirPlayPinDialog`)**: se Apple TV richiede un codice a 4 cifre sullo schermo o una password, AW Anime mantiene il codice visibile sulla TV e consente l'inserimento diretto dall'app.
+  - **Auto-Relay intelligente VixCloud**: verifica se lo stream è accessibile direttamente da Apple TV senza `Referer` (latenza ~0ms) e in caso di restrizioni CDN attiva automaticamente il relay HLS/MP4 zero-transcode (`LocalCastMediaServer`).
+  - **Banner errori Cast sempre visibile (`CastErrorBanner`)**: eliminati gli errori silenziosi alla chiusura del selettore TV, con azioni rapide *"Riprova / Cambia TV"* e *"Browser Smart TV"*.
+
 ## Novità v1.9.0 — Casting Multi-Protocollo su Smart TV & Fix Ripresa Episodi (Issues #11, #12)
 - **Casting su Dispositivi Esterni a Latenza Minima (`data/cast/` + `CastOverlays.kt`, Issue #11)**:
   - **Android TV / Google TV / Chromecast (`ChromecastCastEngine`)**: protocollo nativo Google Cast v2 su TLS LAN (senza SDK esterni pesanti) con invio diretto dello stream HTTPS 1080p HLS (latenza relay ~0ms).

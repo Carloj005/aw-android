@@ -130,6 +130,25 @@ class LocalCastMediaServer(
     fun hlsRelayUrl(): String = "${baseOrigin()}/s/$token/master.m3u8"
     fun webReceiverUrl(): String = "${baseOrigin()}/tv/$shortCode"
 
+    /**
+     * Checks whether a remote stream URL can be fetched directly by Apple TV's AVPlayer
+     * without custom `Referer` / `Origin` headers (enabling 0ms direct CDN playback when allowed,
+     * and seamless LAN HLS/MP4 relay when the CDN requires VixCloud Referer headers).
+     */
+    fun isDirectUrlAccessibleWithoutReferer(url: String): Boolean {
+        if (!UrlSecurityPolicy.isTrustedMediaUrl(url)) return false
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "AppleCoreMedia/1.0.0.21J354 (Apple TV; U; CPU OS 17_0 like Mac OS X; en_us)")
+                .header("Range", "bytes=0-127")
+                .build()
+            mediaHttpClient.newCall(req).execute().use { resp ->
+                resp.code == 200 || resp.code == 206
+            }
+        }.getOrDefault(false)
+    }
+
     @Synchronized
     fun stop() {
         runCatching { serverSocket?.close() }

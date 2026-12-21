@@ -42,6 +42,17 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -624,4 +635,175 @@ fun ActiveCastRemoteOverlay(
             }
         }
     }
+}
+
+@Composable
+fun CastErrorBanner(
+    errorMessage: String,
+    onOpenPicker: () -> Unit,
+    onStartWebReceiver: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.errorContainer.copy(alpha = 0.96f),
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = cs.onErrorContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Connessione TV non riuscita",
+                        color = cs.onErrorContainer,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = errorMessage,
+                        color = cs.onErrorContainer.copy(alpha = 0.92f),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Chiudi",
+                        tint = cs.onErrorContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = onOpenPicker,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.error,
+                        contentColor = cs.onError,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text("Riprova / Cambia TV", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = onStartWebReceiver,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text("Browser Smart TV", color = cs.onErrorContainer, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AirPlayPinDialog(
+    device: CastDevice,
+    prompt: String,
+    isPassword: Boolean,
+    isSubmitting: Boolean,
+    onSubmit: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var code by remember(device.id) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSubmitting) onCancel() },
+        icon = {
+            Icon(
+                imageVector = if (isPassword) Icons.Rounded.Lock else Icons.Rounded.Airplay,
+                contentDescription = null,
+                tint = cs.primary,
+            )
+        },
+        title = {
+            Text(
+                text = if (isPassword) "Password AirPlay" else "Codice AirPlay",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = prompt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { raw ->
+                        code = if (isPassword) raw.take(64) else raw.filter { it.isDigit() }.take(8)
+                    },
+                    label = { Text(if (isPassword) "Password" else "Codice a 4 cifre") },
+                    singleLine = true,
+                    enabled = !isSubmitting,
+                    visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.NumberPassword,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (code.isNotBlank() && !isSubmitting) onSubmit(code) },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "Tip: su Apple TV → Impostazioni → AirPlay e HomeKit → Consenti accesso: Tutti sulla stessa rete (senza codice) per collegarti con 1 tap.",
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(code) },
+                enabled = code.isNotBlank() && !isSubmitting,
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = cs.onPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("Connetti")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, enabled = !isSubmitting) {
+                Text("Annulla")
+            }
+        },
+    )
 }

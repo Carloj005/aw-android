@@ -18,6 +18,9 @@ data class CastDevice(
     val renderingControlUrl: String? = null,
     val serviceType: String? = null,
     val requiresAuthHint: Boolean = false,
+    val airplayFeatures: String? = null,
+    val airplayFlags: Int = 0,
+    val airplayAcl: Int = 0,
 ) {
     val supportsRemoteVolume: Boolean
         get() = protocol == CastProtocol.CHROMECAST ||
@@ -59,6 +62,10 @@ data class CastSessionUiState(
     val webCastUrl: String? = null,
     val statusHint: String? = null,
     val errorMessage: String? = null,
+    val pendingPinDevice: CastDevice? = null,
+    val pendingPinPrompt: String? = null,
+    val pendingPinIsPassword: Boolean = false,
+    val isSubmittingPin: Boolean = false,
 ) {
     val isConnected: Boolean
         get() = activeDevice != null && playbackState != CastPlaybackState.IDLE && playbackState != CastPlaybackState.ERROR
@@ -67,6 +74,11 @@ data class CastSessionUiState(
     val isPlaying: Boolean
         get() = playbackState == CastPlaybackState.PLAYING
 }
+
+internal class AirPlayPinRequiredException(
+    val isPassword: Boolean,
+    message: String,
+) : Exception(message)
 
 internal interface ActiveCastTransport {
     val device: CastDevice

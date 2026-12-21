@@ -44,6 +44,8 @@ class CastManager(
     private val discoveredById = ConcurrentHashMap<String, CastDevice>()
     private var discoveryJob: Job? = null
     private var activeTransport: ActiveCastTransport? = null
+    private var pendingPinTransport: AirPlayCastTransport? = null
+    private var pendingPinMedia: CastMediaRequest? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private val nsdExecutor = Executors.newSingleThreadExecutor()
 
@@ -202,19 +204,120 @@ class CastManager(
                         it.copy(
                             statusHint = latencyHint,
                             errorMessage = null,
+                            pendingPinDevice = null,
+                            pendingPinPrompt = null,
+                            isSubmittingPin = false,
                         )
                     }
                 }.onFailure { err ->
-                    runCatching { transport.stopAndClose() }
-                    if (activeTransport === transport) activeTransport = null
+                    if (err is AirPlayPinRequiredException && transport is AirPlayCastTransport) {
+                        if (activeTransport === transport) activeTransport = null
+                        pendingPinTransport = transport
+                        pendingPinMedia = media
+                        _state.update {
+                            it.copy(
+                                activeDevice = null,
+                                playbackState = CastPlaybackState.IDLE,
+                                statusHint = null,
+                                errorMessage = null,
+                                pendingPinDevice = device,
+                                pendingPinPrompt = err.message,
+                                pendingPinIsPassword = err.isPassword,
+                                isSubmittingPin = false,
+                            )
+                        }
+                    } else {
+                        runCatching { transport.stopAndClose() }
+                        if (activeTransport === transport) activeTransport = null
+                        _state.update {
+                            it.copy(
+                                activeDevice = null,
+                                playbackState = CastPlaybackState.ERROR,
+                                errorMessage = err.message ?: "Impossibile avviare la riproduzione su ${device.name}.",
+                                statusHint = null,
+                                pendingPinDevice = null,
+                                pendingPinPrompt = null,
+                                isSubmittingPin = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun submitAirPlayPin(pinOrPassword: String) {
+        scope.launch {
+            sessionMutex.withLock {
+                val transport = pendingPinTransport ?: return@withLock
+                val media = pendingPinMedia ?: return@withLock
+                val device = transport.device
+
+                _state.update { it.copy(isSubmittingPin = true, errorMessage = null) }
+
+                val res = transport.completePinPairingAndPlay(pinOrPassword, media, mediaServer)
+                res.onSuccess {
+                    pendingPinTransport = null
+                    pendingPinMedia = null
+                    activeTransport = transport
                     _state.update {
                         it.copy(
-                            activeDevice = null,
-                            playbackState = CastPlaybackState.ERROR,
-                            errorMessage = err.message ?: "Impossibile avviare la riproduzione su ${device.name}.",
-                            statusHint = null,
+                            activeDevice = device,
+                            playbackState = CastPlaybackState.BUFFERING,
+                            positionMs = media.startPositionMs,
+                            durationMs = media.durationMs,
+                            statusHint = "AirPlay 2 attivo su ${device.name}",
+                            errorMessage = null,
+                            pendingPinDevice = null,
+                            pendingPinPrompt = null,
+                            isSubmittingPin = false,
                         )
                     }
+                }.onFailure { err ->
+                    if (err is AirPlayPinRequiredException) {
+                        _state.update {
+                            it.copy(
+                                pendingPinPrompt = err.message,
+                                pendingPinIsPassword = err.isPassword,
+                                isSubmittingPin = false,
+                            )
+                        }
+                    } else {
+                        runCatching { transport.stopAndClose() }
+                        pendingPinTransport = null
+                        pendingPinMedia = null
+                        _state.update {
+                            it.copy(
+                                activeDevice = null,
+                                playbackState = CastPlaybackState.ERROR,
+                                errorMessage = err.message ?: "Impossibile autenticare ${device.name}.",
+                                pendingPinDevice = null,
+                                pendingPinPrompt = null,
+                                isSubmittingPin = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelAirPlayPin() {
+        scope.launch {
+            sessionMutex.withLock {
+                val pending = pendingPinTransport
+                pendingPinTransport = null
+                pendingPinMedia = null
+                if (pending != null) {
+                    runCatching { pending.stopAndClose() }
+                }
+                _state.update {
+                    it.copy(
+                        pendingPinDevice = null,
+                        pendingPinPrompt = null,
+                        pendingPinIsPassword = false,
+                        isSubmittingPin = false,
+                    )
                 }
             }
         }
@@ -298,6 +401,12 @@ class CastManager(
         activeTransport = null
         if (existing != null) {
             runCatching { existing.stopAndClose() }
+        }
+        val pending = pendingPinTransport
+        pendingPinTransport = null
+        pendingPinMedia = null
+        if (pending != null) {
+            runCatching { pending.stopAndClose() }
         }
         if (!keepServerRunning) {
             mediaServer.stop()
@@ -439,8 +548,22 @@ class CastManager(
 
         // AirPlay (_airplay._tcp.)
         val name = info.serviceName.orEmpty().ifBlank { "Apple TV" }
-        val model = attrs["model"]?.takeIf { it.isNotBlank() } ?: "Apple TV / AirPlay"
-        val pw = attrs["pw"].equals("true", ignoreCase = true) || attrs["pw"] == "1"
+        val rawModel = attrs["model"]?.takeIf { it.isNotBlank() }.orEmpty()
+        val model = when {
+            rawModel.startsWith("AppleTV", ignoreCase = true) -> "Apple TV ($rawModel)"
+            rawModel.isNotBlank() -> rawModel
+            else -> "Apple TV / AirPlay"
+        }
+        val features = attrs["features"]?.takeIf { it.isNotBlank() }
+            ?: attrs["ft"]?.takeIf { it.isNotBlank() }
+        val flagsStr = attrs["flags"]?.takeIf { it.isNotBlank() }
+            ?: attrs["sf"]?.takeIf { it.isNotBlank() }
+            ?: "0"
+        val flags = flagsStr.trim().removePrefix("0x").removePrefix("0X").toIntOrNull(16) ?: 0
+        val acl = attrs["acl"]?.trim()?.toIntOrNull() ?: 0
+        val pw = attrs["pw"].equals("true", ignoreCase = true) ||
+            attrs["pw"] == "1" ||
+            (flags and 0x80) != 0
         return CastDevice(
             id = "airplay:${attrs["deviceid"]?.takeIf { it.isNotBlank() } ?: "${ipv4}_$port"}",
             name = name,
@@ -449,6 +572,9 @@ class CastManager(
             port = port,
             protocol = CastProtocol.AIRPLAY,
             requiresAuthHint = pw,
+            airplayFeatures = features,
+            airplayFlags = flags,
+            airplayAcl = acl,
         )
     }
 

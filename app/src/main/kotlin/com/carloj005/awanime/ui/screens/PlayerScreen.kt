@@ -897,6 +897,44 @@ fun PlayerScreen(
             )
         }
 
+        val visibleCastError = castState.errorMessage
+        if (!visibleCastError.isNullOrBlank() && !castPickerOpen && !isInPipMode) {
+            CastErrorBanner(
+                errorMessage = visibleCastError,
+                onOpenPicker = {
+                    castManager?.clearError()
+                    castPickerOpen = true
+                    castManager?.startDiscovery()
+                },
+                onStartWebReceiver = {
+                    castManager?.clearError()
+                    val startPos = if (isCastingActive) castState.positionMs else positionMs
+                    val dur = if (isCastingActive) castState.durationMs else durationMs
+                    playerVm.startWebCastForCurrentEpisode(
+                        request = latestRequest,
+                        startPositionMs = startPos,
+                        durationMs = dur,
+                    )
+                    castPickerOpen = true
+                },
+                onDismiss = { castManager?.clearError() },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+
+        val pendingPinDev = castState.pendingPinDevice
+        if (pendingPinDev != null && !isInPipMode) {
+            AirPlayPinDialog(
+                device = pendingPinDev,
+                prompt = castState.pendingPinPrompt
+                    ?: "Inserisci il codice AirPlay mostrato su ${pendingPinDev.name}.",
+                isPassword = castState.pendingPinIsPassword,
+                isSubmitting = castState.isSubmittingPin,
+                onSubmit = { pin -> castManager?.submitAirPlayPin(pin) },
+                onCancel = { castManager?.cancelAirPlayPin() },
+            )
+        }
+
         if (castPickerOpen) {
             CastDevicePickerBottomSheet(
                 castState = castState,

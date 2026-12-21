@@ -3,6 +3,13 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.1
+
+🛠️ Correzioni
+• Risolto il casting AirPlay sulle Apple TV moderne: aggiunto supporto completo ad AirPlay 2 con abbinamento sicuro, avvio immediato del video e richiesta del codice a 4 cifre se la tua Apple TV richiede un PIN.
+• Fallback automatico intelligente per lo streaming verso Apple TV, così il video parte anche quando il server video richiede controlli aggiuntivi.
+• Gli eventuali errori di connessione alla TV sono ora sempre visibili sullo schermo del player con pulsanti rapidi per riprovare o passare a Browser Smart TV.
+
 ## v1.9.0
 
 ✨ Novità

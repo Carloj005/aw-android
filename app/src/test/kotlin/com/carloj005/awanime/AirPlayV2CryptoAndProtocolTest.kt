@@ -1,0 +1,302 @@
+package com.carloj005.awanime
+
+import com.carloj005.awanime.data.cast.AirPlayCastTransport
+import com.carloj005.awanime.data.cast.AirPlayWireConnection
+import com.carloj005.awanime.data.cast.BinaryPlistCodec
+import com.carloj005.awanime.data.cast.ChaCha20Poly1305
+import com.carloj005.awanime.data.cast.HapFrameCipher
+import com.carloj005.awanime.data.cast.HapSrp6aClient
+import com.carloj005.awanime.data.cast.HapTlv8
+import com.carloj005.awanime.data.cast.HkdfSha512
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
+
+class AirPlayV2CryptoAndProtocolTest {
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.replace(" ", "").replace("\n", "")
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
+
+    private fun bytesToHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun `chacha20 poly1305 matches RFC 8439 section 2_8_2 official test vector and detects tampering`() {
+        val key = hexToBytes(
+            "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+        )
+        val nonce = hexToBytes("070000004041424344454647")
+        val aad = hexToBytes("50515253c0c1c2c3c4c5c6c7")
+        val plaintext = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+            .toByteArray(StandardCharsets.US_ASCII)
+
+        val expectedCiphertext = hexToBytes(
+            "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6" +
+                "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36" +
+                "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc" +
+                "3ff4def08e4b7a9de576d26586cec64b6116"
+        )
+        val expectedTag = hexToBytes("1ae10b594f09e26a7e902ecbd0600691")
+
+        val sealed = ChaCha20Poly1305.encrypt(key, nonce, plaintext, aad)
+        assertArrayEquals(expectedCiphertext + expectedTag, sealed)
+
+        val opened = ChaCha20Poly1305.decrypt(key, nonce, sealed, aad)
+        assertArrayEquals(plaintext, opened)
+
+        // Flip 1 bit in tag -> must fail Poly1305 authentication
+        val tampered = sealed.copyOf()
+        tampered[tampered.lastIndex] = (tampered[tampered.lastIndex].toInt() xor 0x01).toByte()
+        try {
+            ChaCha20Poly1305.decrypt(key, nonce, tampered, aad)
+            fail("Tampered Poly1305 tag should throw IOException")
+        } catch (_: IOException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun `hap frame cipher encrypts and decrypts multi-frame payloads with monotonic nonces`() {
+        val k1 = ByteArray(32) { (it + 1).toByte() }
+        val k2 = ByteArray(32) { (it + 65).toByte() }
+        val sender = HapFrameCipher(outKey = k1, inKey = k2)
+        val receiver = HapFrameCipher(outKey = k2, inKey = k1)
+
+        val payload = ByteArray(2500) { ((it * 31) and 0xFF).toByte() }
+        val wire = sender.encrypt(payload)
+
+        // 2500 bytes splits into 3 frames: 1024 + 1024 + 452, each adding 2-byte AAD + 16-byte tag
+        assertEquals(2500 + 3 * 18, wire.size)
+
+        val input = ByteArrayInputStream(wire)
+        val reconstructed = receiver.readNextFrame(input) +
+            receiver.readNextFrame(input) +
+            receiver.readNextFrame(input)
+        assertArrayEquals(payload, reconstructed)
+    }
+
+    @Test
+    fun `hap tlv8 round-trips fragmented 384-byte SRP public key and control tags`() {
+        val bigKey = ByteArray(384) { ((it * 7) and 0xFF).toByte() }
+        val proof = ByteArray(64) { ((it * 13) and 0xFF).toByte() }
+        val encoded = HapTlv8.encode(
+            linkedMapOf(
+                HapTlv8.TAG_SEQ_NO to byteArrayOf(0x03),
+                HapTlv8.TAG_PUBLIC_KEY to bigKey,
+                HapTlv8.TAG_PROOF to proof,
+            )
+        )
+        // 384 bytes must be split into 255 + 129 byte fragments
+        assertEquals(3 + (2 + 255) + (2 + 129) + (2 + 64), encoded.size)
+
+        val decoded = HapTlv8.decode(encoded)
+        assertArrayEquals(byteArrayOf(0x03), decoded[HapTlv8.TAG_SEQ_NO])
+        assertArrayEquals(bigKey, decoded[HapTlv8.TAG_PUBLIC_KEY])
+        assertArrayEquals(proof, decoded[HapTlv8.TAG_PROOF])
+    }
+
+    @Test
+    fun `hap srp-6a 3072-bit sha512 and hkdf-sha512 match pyatv srptools reference vectors bit-for-bit`() {
+        val salt = hexToBytes("00112233445566778899aabbccddeeff")
+        val clientPriv = hexToBytes("11".repeat(32))
+        val serverPubB = hexToBytes(
+            "311b9a6d5af2b7763e90ae80fa0f4dbeb6dfa264f4b6c6eac7e0972cb30a51a5" +
+                "b0bad79dbf451930e089fcc602036fc9f4e8021681b482279251f32b7fbe93d5" +
+                "99d4b60a55a1fa37060d70b52c07981aad539780eac51ff9da2730a246c7b2c3" +
+                "a9f8c5018fa8ab6ff0feb25e8b4e763c51344259da817c20453eb575bad9b9ae" +
+                "e0332645a7775f18d631e4231aaebc99612c44510aeb2dd512b439965d197b0d" +
+                "4ab7890d5212ef37808c2f36c3b5478805f53121380f4708ebc7c07f3ac5286f" +
+                "17da755027214d77653bfa0b4fd991ab516f5c1dd507a14109f1a4f999ed2b2a" +
+                "f1cccb48098811fce2e2f46787dbf415baf7c300eaa6eccac3289ded3a1196ec" +
+                "44b209a498d58582b6ad9ebd3c4dea5fd995699cc8af9d5b50768ce4c5ebefe6" +
+                "d83bb196cb27d7df969852d88c31dea2f73d88bb6686d08bb8bb2f8afc04b02b" +
+                "c45ff7a553d49615b22f7c2a6e19795f872ca5f996b346a79eeaee0d9bbcad18" +
+                "c7b99ddbc18fbf60ef1ca1e72448729b77dcc5e28d4a2f593680fdcab6741e20"
+        )
+
+        val expectedA =
+            "c95341372ca4d0b469f87c0ae37bda635713223b577ef5e8d64a959a54e53957" +
+                "22fea50e71bbd44306055760924a64885805ae13545fcfc7e65f4e7b75c765a1" +
+                "12d267f79bffb8353d96ae81cfa64ca7eb687a5dba4cf223b21e1362489ca3e0" +
+                "56254b25f610c00643490ea19944f6d3d0872bdcc5fc338bebc8936f30b69592" +
+                "4e117f364a4cfc3898eeaa1a4bb98957df8eb046eba3cf42558138ca616a1dc7" +
+                "991426292dd258693bbd4c11816e3064e4a7c536f7255ae61735db25e3cf0349" +
+                "eb8b3e9848d0aa572b0f809d8983f1b280581aba96104422fcf088b698f8d899" +
+                "115a5653cc473e87f5e45552a5a126c8b7fc273bd2cd12bfb15ff3501a572b17" +
+                "608f16c33f6e971081f3af1be37a0a96748f60d204e935f6a5d2a71303aea434" +
+                "b45bcb9ab6b4444208d3fdf7a00c07a3ba2a09b56b578170c78ba1573ca26924" +
+                "06ba8d461e43bb3d160f0024a388d7234236537e29c3604f666c69d7244eae29" +
+                "a0e8b9fa5ee490890e5892973fa535707fbe8f06e90dcbb99c7b39b5eb2b45fb"
+        val expectedK =
+            "aaefc2612a5e2c412233babf49db84ab4e1b6830749da3a301b1de768b5cd06c" +
+                "3271c049850b5e7d3e53d38792a715a95d450033ac7f5a26f222074a912eaa4b"
+        val expectedM1 =
+            "645bf3b3685a05ecac013dd8a840451c77f52ac3ae78d3264c377a42b4fbad78" +
+                "266b1075d107dbb1f387720282489224fd50cb22a4156d6a772a26f3cd46c8a6"
+        val expectedM2 =
+            "0d88c9ba5c7574e84edeff28b2515381fc4c8021b86f84fedc753290c5feafb6" +
+                "220f6755685ff2df598f91ef59f77ccde954b42c70fb6fc0475a2403a29d68da"
+        val expectedCtrlWriteKey =
+            "58720801165380c32668f20ee1eba46255225253dcacee9a29a58856411093c6"
+
+        val srp = HapSrp6aClient(username = "Pair-Setup", pin = "3939", privateKeyBytes = clientPriv)
+        val bundle = srp.computeProof(serverPublicBytes = serverPubB, saltBytes = salt)
+
+        assertEquals(expectedA, bytesToHex(bundle.clientPublicKey))
+        assertEquals(expectedK, bytesToHex(bundle.sessionKey))
+        assertEquals(expectedM1, bytesToHex(bundle.clientProof))
+        assertEquals(expectedM2, bytesToHex(bundle.expectedServerProof))
+
+        val ctrlWrite = HkdfSha512.derive32("Control-Salt", "Control-Write-Encryption-Key", bundle.sessionKey)
+        assertEquals(expectedCtrlWriteKey, bytesToHex(ctrlWrite))
+    }
+
+    @Test
+    fun `binary plist codec decodes Python plistlib fixture and round-trips AirPlay 2 SETUP and play payloads`() {
+        // Fixture produced by Python 3 plistlib.dumps(..., fmt=FMT_BINARY)
+        val pyBplist = hexToBytes(
+            "62706c6973743030d60102030405060708090a0b0c586475726174696f6e5965" +
+                "76656e74506f72745f1013706c61796261636b427566666572456d7074795870" +
+                "6f736974696f6e54726174655b7265616479546f506c61792340968200000000" +
+                "0011c35108234082320000000000233ff00000000000000908151e283e474c58" +
+                "6164656e770000000000000101000000000000000d0000000000000000000000" +
+                "0000000078"
+        )
+        assertTrue(BinaryPlistCodec.isBinaryPlist(pyBplist))
+        val parsed = BinaryPlistCodec.decodeDict(pyBplist)
+        assertEquals(1440.5, (parsed["duration"] as Number).toDouble(), 0.0001)
+        assertEquals(582.25, (parsed["position"] as Number).toDouble(), 0.0001)
+        assertEquals(1.0, (parsed["rate"] as Number).toDouble(), 0.0001)
+        assertEquals(true, parsed["readyToPlay"])
+        assertEquals(false, parsed["playbackBufferEmpty"])
+        assertEquals(50001L, (parsed["eventPort"] as Number).toLong())
+
+        // Round-trip AirPlay 2 /play payload including Unicode title & nested objects
+        val playDict = linkedMapOf<String, Any>(
+            "Content-Location" to "https://vixcloud.cc/playlist/804748?token=abc&h=1",
+            "Start-Position-Seconds" to 325.75,
+            "streamType" to 1,
+            "mightSupportStorePastisKeyRequests" to true,
+            "playbackRestrictions" to 0,
+            "name" to "AW Anime — Episodio 12 進撃",
+            "nested" to linkedMapOf("eventPort" to 52110, "ok" to false),
+            "tags" to listOf("1080p", 60, true),
+        )
+        val encoded = BinaryPlistCodec.encode(playDict)
+        assertTrue(BinaryPlistCodec.isBinaryPlist(encoded))
+        val decoded = BinaryPlistCodec.decodeDict(encoded)
+        assertEquals("https://vixcloud.cc/playlist/804748?token=abc&h=1", decoded["Content-Location"])
+        assertEquals(325.75, (decoded["Start-Position-Seconds"] as Number).toDouble(), 0.0001)
+        assertEquals(1L, (decoded["streamType"] as Number).toLong())
+        assertEquals(true, decoded["mightSupportStorePastisKeyRequests"])
+        assertEquals("AW Anime — Episodio 12 進撃", decoded["name"])
+        @Suppress("UNCHECKED_CAST")
+        val nested = decoded["nested"] as Map<String, Any?>
+        assertEquals(52110L, (nested["eventPort"] as Number).toLong())
+        assertEquals(false, nested["ok"])
+    }
+
+    @Test
+    fun `airplay feature bit parser distinguishes AirPlay 2 Apple TV from legacy AirPlay 1`() {
+        // Real AirPlay 2 devices (Apple TV 4K tvOS 13-18 / HomePod Mini from pyatv fixtures)
+        val atv4kBits = AirPlayCastTransport.parseFeatureBits("0x4A7FFFF7,0x1C340")
+        assertTrue(AirPlayCastTransport.isAirPlay2FeatureBits(atv4kBits))
+
+        val homePodAirPlay2Bits = AirPlayCastTransport.parseFeatureBits("0x4A7FCA00,0xBC354BD0")
+        assertTrue(AirPlayCastTransport.isAirPlay2FeatureBits(homePodAirPlay2Bits))
+
+        // Legacy AirPlay 1 (Apple TV 3 from pyatv fixtures: upper bits 0xE lack bits 38/48/49)
+        val atv3Bits = AirPlayCastTransport.parseFeatureBits("0x5A7FFFF7,0xE")
+        assertFalse(AirPlayCastTransport.isAirPlay2FeatureBits(atv3Bits))
+
+        val legacySingleBits = AirPlayCastTransport.parseFeatureBits("0x5A7FFFF7")
+        assertFalse(AirPlayCastTransport.isAirPlay2FeatureBits(legacySingleBits))
+
+        // Empty or malformed returns 0 (triggers /info probe fallback)
+        assertEquals(0L, AirPlayCastTransport.parseFeatureBits(null))
+        assertEquals(0L, AirPlayCastTransport.parseFeatureBits("invalid"))
+    }
+
+    @Test
+    fun `airplay wire connection transitions cleanly from plaintext pairing to HAP encrypted RTSP and bplist`() {
+        val clientOutKey = HkdfSha512.derive32("Control-Salt", "Control-Write-Encryption-Key", ByteArray(64) { 0x42 })
+        val clientInKey = HkdfSha512.derive32("Control-Salt", "Control-Read-Encryption-Key", ByteArray(64) { 0x42 })
+
+        val serverSock = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val serverFuture = executor.submit<Map<String, Any?>> {
+                serverSock.accept().use { accepted ->
+                    val srv = AirPlayWireConnection(accepted)
+                    // 1. Plaintext /pair-pin-start
+                    val req1 = srv.readMessage()
+                    assertEquals("POST", req1.method)
+                    assertEquals("/pair-pin-start", req1.path)
+                    srv.sendResponse("HTTP/1.1", 200, "OK")
+
+                    // 2. Enable HAP encryption (server out = client in, server in = client out)
+                    srv.enableEncryption(outKey = clientInKey, inKey = clientOutKey)
+
+                    // 3. Encrypted RTSP SETUP with bplist00 body
+                    val req2 = srv.readMessage()
+                    assertEquals("SETUP", req2.method)
+                    val setupDict = BinaryPlistCodec.decodeDict(req2.body)
+                    val replyBody = BinaryPlistCodec.encode(mapOf("eventPort" to 51234))
+                    srv.sendResponse(
+                        protocol = "RTSP/1.0",
+                        statusCode = 200,
+                        reason = "OK",
+                        headers = mapOf(
+                            "CSeq" to (req2.headers["cseq"] ?: "0"),
+                            "Content-Type" to "application/x-apple-binary-plist",
+                        ),
+                        body = replyBody,
+                    )
+                    setupDict
+                }
+            }
+
+            Socket("127.0.0.1", serverSock.localPort).use { clientSock ->
+                val cli = AirPlayWireConnection(clientSock)
+                val r1 = cli.sendRequest("POST", "/pair-pin-start", "HTTP/1.1")
+                assertEquals(200, r1.statusCode)
+
+                cli.enableEncryption(outKey = clientOutKey, inKey = clientInKey)
+                val r2 = cli.sendRequest(
+                    method = "SETUP",
+                    uri = "rtsp://192.168.1.50/12345",
+                    protocol = "RTSP/1.0",
+                    headers = mapOf(
+                        "CSeq" to "0",
+                        "Content-Type" to "application/x-apple-binary-plist",
+                    ),
+                    body = BinaryPlistCodec.encode(mapOf("name" to "AW Anime", "timingPort" to 55555)),
+                )
+                assertEquals(200, r2.statusCode)
+                val respDict = BinaryPlistCodec.decodeDict(r2.body)
+                assertEquals(51234L, (respDict["eventPort"] as Number).toLong())
+            }
+
+            val receivedSetup = serverFuture.get()
+            assertEquals("AW Anime", receivedSetup["name"])
+            assertEquals(55555L, (receivedSetup["timingPort"] as Number).toLong())
+        } finally {
+            serverSock.close()
+            executor.shutdownNow()
+        }
+    }
+}
