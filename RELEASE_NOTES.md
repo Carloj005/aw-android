@@ -3,6 +3,11 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.2
+
+🛠️ Correzioni
+• Risolto l'errore HTTP 470 su Apple TV con codice AirPlay attivo: ora AW Anime apre subito la finestra per inserire il codice a 4 cifre mostrato sulla TV, completa l'abbinamento completo e salva le chiavi in locale così le volte successive si collega in automatico senza richiedere più il codice.
+
 ## v1.9.1
 
 🛠️ Correzioni

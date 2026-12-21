@@ -4,6 +4,11 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.2 — Pairing HAP Completo AirPlay 2 (Fix HTTP 470 con Codice 4 Cifre & Riconnessione Senza PIN)
+- **Full HAP Pair-Setup (M1–M6) + `/pair-verify` (M1–M4) in Pure-Kotlin (`AirPlayHapCrypto.kt`, `AirPlayCredentialStore.kt`, `AirPlayCastEngine.kt`)**:
+  - Implementati `X25519` (RFC 7748) e `Ed25519` (RFC 8032) pure-Kotlin (compatibili Android API 26–36) + fallback automatico quando Apple TV rifiuta il transient pairing (`Flags=0x10`) con **HTTP 470**: passa subito a pairing completo `X-Apple-HKP: 3` riusando il codice a 4 cifre già comparso sulla TV.
+  - Le credenziali `Ed25519` abbinate vengono salvate privatamente sul dispositivo (`airplay_credentials.json`): tutte le trasmissioni successive usano `/pair-verify` silenzioso con 1 solo tap e zero codici PIN.
+
 ## Novità v1.9.1 — Supporto Completo AirPlay 2 (Apple TV tvOS 13–18+) & Diagnostica Cast
 - **AirPlay 2 Completo in Pure-Kotlin (`AirPlayHapCrypto.kt`, `BinaryPlistCodec.kt`, `AirPlayCastEngine.kt`)**:
   - Implementato handshake completo **HAP Transient Pairing** (M1–M4, `SRP-6a` 3072-bit `SHA-512` con PIN `3939`, `HKDF-SHA512`, cifratura **ChaCha20-Poly1305** a frame 1024 byte, `RTSP/1.0 SETUP`, `EventChannel` cifrato, `/feedback`, `RECORD`, `POST /play` in `bplist00` e `POST /rate?value=1.000000`) compatibile con tutte le Apple TV moderne (tvOS 13–18+) e fallback persistente AirPlay 1.

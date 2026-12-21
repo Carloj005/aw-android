@@ -777,7 +777,7 @@ fun AirPlayPinDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "Tip: su Apple TV → Impostazioni → AirPlay e HomeKit → Consenti accesso: Tutti sulla stessa rete (senza codice) per collegarti con 1 tap.",
+                    text = "Il codice ti verrà chiesto solo questa prima volta: una volta abbinata la Apple TV, AW Anime si collegherà in automatico con 1 tap.",
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
                     color = cs.onSurfaceVariant.copy(alpha = 0.85f),

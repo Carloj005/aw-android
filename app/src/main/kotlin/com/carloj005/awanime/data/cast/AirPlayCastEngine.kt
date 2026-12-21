@@ -282,25 +282,30 @@ internal class AirPlayWireConnection(
 /**
  * Pure-Kotlin AirPlay 2 + AirPlay 1 transport for Apple TV (tvOS 13–18+) & AirPlay Smart TVs.
  *
- * AirPlay 2 pipeline (matches Apple HAP specification):
- * 1) Persistent TCP socket -> HAP Transient Pairing (M1-M4, SRP-6a 3072-bit SHA-512, PIN 3939,
- *    with automatic interactive 4-digit PIN fallback if Apple TV requires an on-screen code).
- * 2) HKDF-SHA512 key derivation -> ChaCha20-Poly1305 1024-byte HAP encrypted Control & Event channels.
- * 3) RTSP/1.0 SETUP (bplist00) -> encrypted EventChannel listener -> periodic /feedback -> RECORD.
- * 4) Binary plist POST /play + POST /rate?value=1.000000 + live GET /playback-info polling.
- * 5) Direct 1080p HTTPS HLS when VixCloud allows direct access, with automatic zero-transcode
- *    LocalCastMediaServer HLS/MP4 relay if VixCloud enforces Referer or for offline MP4 files.
+ * Supports all three Apple TV AirPlay 2 authentication modes automatically:
+ * 1) Saved credentials -> silent `/pair-verify` (X25519 + Ed25519, `X-Apple-HKP: 3`) with 0 PIN prompts.
+ * 2) Open Apple TV -> HAP Transient Pairing (M1–M4, `X-Apple-HKP: 4`, `Flags=0x10`, PIN `3939`).
+ * 3) Code/PIN Apple TV -> Full HAP Pair-Setup (M1–M6, `X-Apple-HKP: 3`, no `Flags=0x10`) with
+ *    interactive 4-digit PIN dialog -> persists Ed25519 credentials -> runs `/pair-verify`.
+ *
+ * After encryption is enabled (HKDF-SHA512 + ChaCha20-Poly1305 1024-byte HAP framing):
+ * RTSP/1.0 SETUP (bplist00) -> encrypted EventChannel -> periodic /feedback -> RECORD ->
+ * binary plist POST /play + POST /rate?value=1.000000 + live GET /playback-info polling.
  */
 internal class AirPlayCastTransport(
     override val device: CastDevice,
+    private val credentialStore: AirPlayCredentialStore? = null,
     private val onStatusUpdate: (CastPlaybackState, Long, Long, Float?) -> Unit,
     private val onDisconnected: (String?) -> Unit,
 ) : ActiveCastTransport {
 
-    private data class PendingPinPairing(
+    private data class PendingFullHapPairing(
         val conn: AirPlayWireConnection,
         val serverSalt: ByteArray,
         val serverPublicKey: ByteArray,
+        val clientPrivateKey: ByteArray,
+        val clientPublicKey: ByteArray,
+        val clientId: ByteArray,
     )
 
     companion object {
@@ -407,7 +412,7 @@ internal class AirPlayCastTransport(
     @Volatile
     private var currentServer: LocalCastMediaServer? = null
     @Volatile
-    private var pendingPinPairing: PendingPinPairing? = null
+    private var pendingFullPairing: PendingFullHapPairing? = null
 
     private var eventJob: Job? = null
     private var feedbackJob: Job? = null
@@ -440,7 +445,7 @@ internal class AirPlayCastTransport(
 
                 val useV2 = detectAirPlay2()
                 if (useV2) {
-                    connectAirPlay2WithPin(pin = null, media = media, server = server)
+                    connectAirPlay2(media = media, server = server)
                 } else {
                     connectAirPlay1(media = media, server = server)
                 }
@@ -448,7 +453,8 @@ internal class AirPlayCastTransport(
         }
 
     /**
-     * Completes an active Apple TV PIN/password prompt using the code entered by the user.
+     * Completes an active Full HAP Pair-Setup (M3–M6) with the 4-digit code shown on Apple TV,
+     * saves the long-term Ed25519 credentials for future PIN-less connects, then verifies and plays.
      */
     suspend fun completePinPairingAndPlay(
         pinOrPassword: String,
@@ -456,22 +462,181 @@ internal class AirPlayCastTransport(
         server: LocalCastMediaServer,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanPin = pinOrPassword.trim()
-            if (cleanPin.isEmpty()) {
+            val isPwd = isPasswordModeHint()
+            val trimmed = pinOrPassword.trim()
+            if (trimmed.isEmpty()) {
                 throw AirPlayPinRequiredException(
-                    isPassword = isPasswordModeHint(),
+                    isPassword = isPwd,
                     message = "Inserisci il codice mostrato sulla tua ${device.name}.",
                 )
             }
+            val cleanPin = if (!isPwd && trimmed.all { it.isDigit() } && trimmed.length <= 4) {
+                trimmed.padStart(4, '0')
+            } else {
+                trimmed
+            }
+
             currentMedia = media
             currentServer = server
             lastKnownDurationMs = media.durationMs
-            connectAirPlay2WithPin(pin = cleanPin, media = media, server = server)
+
+            val existing = pendingFullPairing
+            pendingFullPairing = null
+
+            val pairSession = if (existing != null && !existing.conn.isClosed) {
+                existing
+            } else {
+                existing?.conn?.close()
+                // Socket expired while user typed -> pop up a fresh code and ask user to re-enter
+                openFullHapPairSetupM1M2(existingConn = null)
+                throw AirPlayPinRequiredException(
+                    isPassword = isPwd,
+                    message = "Il codice precedente è scaduto. Inserisci il nuovo codice a 4 cifre mostrato su ${device.name}.",
+                )
+            }
+
+            val conn = pairSession.conn
+            val srp = HapSrp6aClient(
+                username = "Pair-Setup",
+                pin = cleanPin,
+                privateKeyBytes = pairSession.clientPrivateKey,
+            )
+            val proofBundle = srp.computeProof(
+                serverPublicBytes = pairSession.serverPublicKey,
+                saltBytes = pairSession.serverSalt,
+            )
+
+            // M3: SRP client public key + proof (X-Apple-HKP: 3)
+            val m3Body = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_SEQ_NO to byteArrayOf(0x03),
+                    HapTlv8.TAG_PUBLIC_KEY to proofBundle.clientPublicKey,
+                    HapTlv8.TAG_PROOF to proofBundle.clientProof,
+                )
+            )
+            val m4Resp = try {
+                conn.setSoTimeout(12_000)
+                conn.sendRequest(
+                    method = "POST",
+                    uri = "/pair-setup",
+                    protocol = "HTTP/1.1",
+                    headers = pairHeaders(hkpVersion = 3),
+                    body = m3Body,
+                )
+            } catch (ex: Exception) {
+                conn.close()
+                throw IOException("Errore verifica codice su ${device.name}: ${ex.message}", ex)
+            }
+
+            val m4Tlv = if (m4Resp.body.isNotEmpty()) HapTlv8.decode(m4Resp.body) else emptyMap()
+            val m4Err = m4Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+            if (m4Resp.statusCode in listOf(401, 403, 470) ||
+                m4Err == HapTlv8.ERROR_AUTHENTICATION ||
+                m4Err == HapTlv8.ERROR_UNKNOWN
+            ) {
+                conn.close()
+                delay(150L)
+                runCatching { openFullHapPairSetupM1M2(existingConn = null) }
+                val retryPrompt = if (isPwd) {
+                    "Password AirPlay errata. Riprova su ${device.name}."
+                } else {
+                    "Codice errato. Controlla il nuovo codice a 4 cifre su ${device.name} e riprova."
+                }
+                throw AirPlayPinRequiredException(isPassword = isPwd, message = retryPrompt)
+            }
+            if (m4Err != null || m4Resp.statusCode !in 200..299) {
+                conn.close()
+                throw IOException("Pairing AirPlay 2 M4 fallito (HTTP ${m4Resp.statusCode}, HAP ${m4Err ?: 0}).")
+            }
+
+            // M5: Exchange signed Ed25519 long-term identity encrypted under Pair-Setup-Encrypt key
+            val srpKey = proofBundle.sessionKey
+            val iosDeviceX = HkdfSha512.derive32(
+                salt = "Pair-Setup-Controller-Sign-Salt",
+                info = "Pair-Setup-Controller-Sign-Info",
+                ikm = srpKey,
+            )
+            val pairEncryptKey = HkdfSha512.derive32(
+                salt = "Pair-Setup-Encrypt-Salt",
+                info = "Pair-Setup-Encrypt-Info",
+                ikm = srpKey,
+            )
+            val deviceInfo = iosDeviceX + pairSession.clientId + pairSession.clientPublicKey
+            val deviceSignature = Ed25519.sign(pairSession.clientPrivateKey, deviceInfo)
+
+            val innerM5 = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_IDENTIFIER to pairSession.clientId,
+                    HapTlv8.TAG_PUBLIC_KEY to pairSession.clientPublicKey,
+                    HapTlv8.TAG_SIGNATURE to deviceSignature,
+                    HapTlv8.TAG_NAME to HapTlv8.encodeOpackNameDict("AW Anime"),
+                )
+            )
+            val encryptedM5 = ChaCha20Poly1305.encrypt(
+                key = pairEncryptKey,
+                nonce = HapTlv8.padHapNonce8("PS-Msg05"),
+                plaintext = innerM5,
+            )
+            val m5Body = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_SEQ_NO to byteArrayOf(0x05),
+                    HapTlv8.TAG_ENCRYPTED_DATA to encryptedM5,
+                )
+            )
+            val m6Resp = try {
+                conn.sendRequest(
+                    method = "POST",
+                    uri = "/pair-setup",
+                    protocol = "HTTP/1.1",
+                    headers = pairHeaders(hkpVersion = 3),
+                    body = m5Body,
+                )
+            } catch (ex: Exception) {
+                conn.close()
+                throw IOException("Errore completamento pairing M5 su ${device.name}: ${ex.message}", ex)
+            }
+            conn.close()
+
+            val m6Tlv = if (m6Resp.body.isNotEmpty()) HapTlv8.decode(m6Resp.body) else emptyMap()
+            val m6Err = m6Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+            if (m6Resp.statusCode !in 200..299 || m6Err != null) {
+                throw IOException("Pairing AirPlay 2 M6 rifiutato (HTTP ${m6Resp.statusCode}, HAP ${m6Err ?: 0}).")
+            }
+            val encryptedM6 = m6Tlv[HapTlv8.TAG_ENCRYPTED_DATA]
+                ?: throw IOException("Risposta AirPlay 2 M6 priva di dati cifrati.")
+
+            val decryptedM6 = ChaCha20Poly1305.decrypt(
+                key = pairEncryptKey,
+                nonce = HapTlv8.padHapNonce8("PS-Msg06"),
+                ciphertextAndTag = encryptedM6,
+            )
+            val m6Inner = HapTlv8.decode(decryptedM6)
+            val atvId = m6Inner[HapTlv8.TAG_IDENTIFIER]
+                ?: throw IOException("Risposta AirPlay 2 M6 priva di Identifier.")
+            val atvPubKey = m6Inner[HapTlv8.TAG_PUBLIC_KEY]
+                ?: throw IOException("Risposta AirPlay 2 M6 priva di PublicKey.")
+
+            val savedCreds = AirPlayPairedCredentials(
+                deviceId = device.id,
+                atvPublicKey = atvPubKey,
+                clientPrivateKey = pairSession.clientPrivateKey,
+                atvId = atvId,
+                clientId = pairSession.clientId,
+            )
+            credentialStore?.save(savedCreds)
+
+            // Immediately connect via /pair-verify using our newly paired credentials!
+            val verified = tryConnectViaPairVerify(savedCreds, media, server)
+            if (!verified) {
+                throw IOException("Abbinamento salvato, ma verifica sessione su ${device.name} non riuscita. Riprova.")
+            }
         }
     }
 
     private fun isPasswordModeHint(): Boolean {
-        return device.requiresAuthHint || (device.airplayFlags and FLAG_PASSWORD_REQUIRED) != 0
+        val flagPwd = device.requiresAuthHint || (device.airplayFlags and FLAG_PASSWORD_REQUIRED) != 0
+        val flagPin = (device.airplayFlags and FLAG_PIN_REQUIRED) != 0
+        return flagPwd && !flagPin
     }
 
     private fun detectAirPlay2(): Boolean {
@@ -479,7 +644,6 @@ internal class AirPlayCastTransport(
         if (txtBits != 0L) {
             return isAirPlay2FeatureBits(txtBits)
         }
-        // Fallback probe when Android NSD drops TXT records: query unencrypted GET /info
         return runCatching {
             val probe = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 4_000)
             try {
@@ -497,7 +661,6 @@ internal class AirPlayCastTransport(
                     val rawFeat = (dict["features"] as? Number)?.toLong() ?: 0L
                     if (rawFeat != 0L) return@runCatching isAirPlay2FeatureBits(rawFeat)
                 }
-                // Modern Apple TVs respond 200 to /info or advertise model AppleTV*
                 device.model.contains("AppleTV", ignoreCase = true) ||
                     device.name.contains("Apple TV", ignoreCase = true)
             } finally {
@@ -509,98 +672,335 @@ internal class AirPlayCastTransport(
         }
     }
 
-    private suspend fun connectAirPlay2WithPin(
-        pin: String?,
-        media: CastMediaRequest,
-        server: LocalCastMediaServer,
-    ) {
-        val existingPending = pendingPinPairing
-        pendingPinPairing = null
-
-        val pairSession: PendingPinPairing = if (pin != null && existingPending != null && !existingPending.conn.isClosed) {
-            existingPending
-        } else {
-            existingPending?.conn?.close()
-            startHapPairM1M2()
+    private suspend fun connectAirPlay2(media: CastMediaRequest, server: LocalCastMediaServer) {
+        // Path A: Try saved Ed25519 credentials via silent /pair-verify first!
+        val existingCreds = credentialStore?.get(device.id)
+        if (existingCreds != null) {
+            val verifiedOk = runCatching { tryConnectViaPairVerify(existingCreds, media, server) }.getOrDefault(false)
+            if (verifiedOk) return
+            // Saved pairing rejected (e.g., user reset pairings on Apple TV) -> clear and re-pair
+            credentialStore.remove(device.id)
         }
 
-        val activePin = pin ?: "3939"
-        val conn = pairSession.conn
-        val srp = HapSrp6aClient(username = "Pair-Setup", pin = activePin)
-        val proofBundle = srp.computeProof(
-            serverPublicBytes = pairSession.serverPublicKey,
-            saltBytes = pairSession.serverSalt,
-        )
+        // Path C directly if mDNS already advertises PIN/Legacy pairing mandatory
+        val requiresExplicitPairing = (device.airplayFlags and (FLAG_PIN_REQUIRED or FLAG_LEGACY_PAIRING)) != 0
+        if (requiresExplicitPairing) {
+            triggerFullHapPinDialog(existingConn = null)
+            return
+        }
 
-        val m3Body = HapTlv8.encode(
-            linkedMapOf(
-                HapTlv8.TAG_SEQ_NO to byteArrayOf(0x03),
-                HapTlv8.TAG_PUBLIC_KEY to proofBundle.clientPublicKey,
-                HapTlv8.TAG_PROOF to proofBundle.clientProof,
+        // Path B: Try HAP Transient Pairing (X-Apple-HKP: 4, Flags=0x10, PIN 3939)
+        val conn = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 8_000)
+        conn.setSoTimeout(10_000)
+        try {
+            runCatching {
+                conn.sendRequest(
+                    method = "POST",
+                    uri = "/pair-pin-start",
+                    protocol = "HTTP/1.1",
+                    headers = pairHeaders(hkpVersion = 4),
+                )
+            }
+
+            val m1Transient = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_METHOD to byteArrayOf(0x00),
+                    HapTlv8.TAG_SEQ_NO to byteArrayOf(0x01),
+                    HapTlv8.TAG_FLAGS to byteArrayOf(HapTlv8.FLAG_TRANSIENT_PAIRING.toByte()),
+                )
             )
-        )
-        val m4Resp = try {
-            conn.sendRequest(
+            val m2Resp = conn.sendRequest(
                 method = "POST",
                 uri = "/pair-setup",
                 protocol = "HTTP/1.1",
-                headers = pairHeaders(),
+                headers = pairHeaders(hkpVersion = 4),
+                body = m1Transient,
+            )
+            val m2Tlv = if (m2Resp.body.isNotEmpty()) HapTlv8.decode(m2Resp.body) else emptyMap()
+            val m2Err = m2Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+
+            if (m2Resp.statusCode in listOf(401, 403, 470) || m2Err != null) {
+                // Apple TV requires full HAP pairing (and likely already displayed the 4-digit PIN
+                // after /pair-pin-start!) -> switch seamlessly to Full HAP M1-M2 (X-Apple-HKP: 3, no Flags=0x10)!
+                triggerFullHapPinDialog(existingConn = conn)
+                return
+            }
+
+            val salt = m2Tlv[HapTlv8.TAG_SALT]
+            val serverPub = m2Tlv[HapTlv8.TAG_PUBLIC_KEY]
+            if (m2Resp.statusCode !in 200..299 || salt == null || serverPub == null) {
+                conn.close()
+                throw IOException("AirPlay 2 pair-setup M2 non valido (HTTP ${m2Resp.statusCode}).")
+            }
+
+            val srp = HapSrp6aClient(username = "Pair-Setup", pin = "3939")
+            val proofBundle = srp.computeProof(serverPublicBytes = serverPub, saltBytes = salt)
+            val m3Body = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_SEQ_NO to byteArrayOf(0x03),
+                    HapTlv8.TAG_PUBLIC_KEY to proofBundle.clientPublicKey,
+                    HapTlv8.TAG_PROOF to proofBundle.clientProof,
+                )
+            )
+            val m4Resp = conn.sendRequest(
+                method = "POST",
+                uri = "/pair-setup",
+                protocol = "HTTP/1.1",
+                headers = pairHeaders(hkpVersion = 4),
                 body = m3Body,
             )
+            val m4Tlv = if (m4Resp.body.isNotEmpty()) HapTlv8.decode(m4Resp.body) else emptyMap()
+            val m4Err = m4Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+
+            if (m4Resp.statusCode in listOf(401, 403, 470) ||
+                m4Err == HapTlv8.ERROR_AUTHENTICATION ||
+                m4Err == HapTlv8.ERROR_UNKNOWN
+            ) {
+                conn.close()
+                delay(150L)
+                triggerFullHapPinDialog(existingConn = null)
+                return
+            }
+            if (m4Err != null || m4Resp.statusCode !in 200..299) {
+                conn.close()
+                throw IOException("AirPlay 2 transient pairing M4 rifiutato (HTTP ${m4Resp.statusCode}, HAP ${m4Err ?: 0}).")
+            }
+
+            setupAirPlay2SessionAndPlay(conn = conn, sharedKey = proofBundle.sessionKey, media = media, server = server)
+        } catch (ex: AirPlayPinRequiredException) {
+            throw ex
         } catch (ex: Exception) {
             conn.close()
-            throw IOException("Errore pairing AirPlay 2 con ${device.name}: ${ex.message}", ex)
+            throw ex
         }
+    }
 
-        val m4Tlv = if (m4Resp.body.isNotEmpty()) HapTlv8.decode(m4Resp.body) else emptyMap()
-        val m4ErrorCode = m4Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+    private suspend fun triggerFullHapPinDialog(existingConn: AirPlayWireConnection?) {
+        openFullHapPairSetupM1M2(existingConn)
+        val isPwd = isPasswordModeHint()
+        val prompt = if (isPwd) {
+            "${device.name} richiede la password AirPlay. Inseriscila per abbinare AW Anime."
+        } else {
+            "Inserisci il codice AirPlay a 4 cifre mostrato sullo schermo di ${device.name}. Ti verrà chiesto solo questa volta!"
+        }
+        throw AirPlayPinRequiredException(isPassword = isPwd, message = prompt)
+    }
 
-        val authFailed = m4Resp.statusCode in listOf(401, 403, 470) ||
-            m4ErrorCode == HapTlv8.ERROR_AUTHENTICATION ||
-            m4ErrorCode == HapTlv8.ERROR_UNKNOWN
+    /**
+     * Starts Full HAP Pair-Setup M1–M2 (`X-Apple-HKP: 3`, NO `Flags=0x10`).
+     * Reuses an already-open socket after a 470 transient rejection when possible so the 4-digit PIN
+     * already shown on Apple TV remains valid without flickering; otherwise opens a fresh connection.
+     */
+    private suspend fun openFullHapPairSetupM1M2(existingConn: AirPlayWireConnection?) {
+        pendingFullPairing?.conn?.close()
+        pendingFullPairing = null
 
-        if (authFailed) {
-            conn.close()
-            // Open a fresh M1-M2 session immediately so Apple TV displays a 4-digit PIN on screen
-            // and keeps it visible while the user types it in AW Anime!
-            val freshPending = runCatching { startHapPairM1M2(soTimeoutMs = 90_000) }.getOrNull()
-            pendingPinPairing = freshPending
-            val isPwd = isPasswordModeHint() && (device.airplayFlags and FLAG_PIN_REQUIRED) == 0
-            val prompt = if (pin == null) {
-                if (isPwd) {
-                    "${device.name} richiede la password AirPlay. Inseriscila per avviare la trasmissione."
+        val clientPriv = Ed25519.generateSeed()
+        val clientPub = Ed25519.publicKeyFromSeed(clientPriv)
+        val clientId = UUID.randomUUID().toString().toByteArray(StandardCharsets.UTF_8)
+
+        val m1Full = HapTlv8.encode(
+            linkedMapOf(
+                HapTlv8.TAG_METHOD to byteArrayOf(0x00),
+                HapTlv8.TAG_SEQ_NO to byteArrayOf(0x01),
+            )
+        )
+
+        // Attempt 1: If we already sent /pair-pin-start on existingConn, try M1 (no Flags) directly on it
+        // so the exact 4-digit PIN already visible on Apple TV stays valid!
+        if (existingConn != null && !existingConn.isClosed) {
+            val reused = runCatching {
+                existingConn.setSoTimeout(90_000)
+                val resp = existingConn.sendRequest(
+                    method = "POST",
+                    uri = "/pair-setup",
+                    protocol = "HTTP/1.1",
+                    headers = pairHeaders(hkpVersion = 3),
+                    body = m1Full,
+                )
+                val tlv = if (resp.body.isNotEmpty()) HapTlv8.decode(resp.body) else emptyMap()
+                val err = tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+                val salt = tlv[HapTlv8.TAG_SALT]
+                val pub = tlv[HapTlv8.TAG_PUBLIC_KEY]
+                if (resp.statusCode in 200..299 && err == null && salt != null && pub != null) {
+                    PendingFullHapPairing(
+                        conn = existingConn,
+                        serverSalt = salt,
+                        serverPublicKey = pub,
+                        clientPrivateKey = clientPriv,
+                        clientPublicKey = clientPub,
+                        clientId = clientId,
+                    )
                 } else {
-                    "Inserisci il codice AirPlay a 4 cifre mostrato sullo schermo di ${device.name}."
+                    null
                 }
-            } else {
-                if (isPwd) {
-                    "Password AirPlay errata. Riprova o controlla le impostazioni su ${device.name}."
-                } else {
-                    "Codice errato. Controlla il nuovo codice a 4 cifre su ${device.name} e riprova."
-                }
+            }.getOrNull()
+            if (reused != null) {
+                pendingFullPairing = reused
+                return
             }
-            throw AirPlayPinRequiredException(isPassword = isPwd, message = prompt)
+            existingConn.close()
+            delay(150L)
         }
 
-        if (m4ErrorCode != null) {
-            conn.close()
-            val detail = when (m4ErrorCode) {
-                HapTlv8.ERROR_BACK_OFF -> "troppi tentativi — attendi qualche secondo"
-                HapTlv8.ERROR_MAX_PEERS -> "troppi dispositivi collegati"
-                HapTlv8.ERROR_BUSY -> "Apple TV occupata in un'altra sessione AirPlay"
-                HapTlv8.ERROR_UNAVAILABLE -> "pairing non consentito — su Apple TV imposta AirPlay → Consenti accesso: Tutti sulla stessa rete"
-                else -> "codice errore HAP $m4ErrorCode"
+        // Attempt 2: Fresh TCP connection with /pair-pin-start + M1 (X-Apple-HKP: 3, no Flags)
+        val freshConn = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 8_000)
+        freshConn.setSoTimeout(90_000)
+        try {
+            runCatching {
+                freshConn.sendRequest(
+                    method = "POST",
+                    uri = "/pair-pin-start",
+                    protocol = "HTTP/1.1",
+                    headers = pairHeaders(hkpVersion = 3),
+                )
             }
-            throw IOException("${device.name} ha rifiutato AirPlay ($detail).")
-        }
+            val resp = freshConn.sendRequest(
+                method = "POST",
+                uri = "/pair-setup",
+                protocol = "HTTP/1.1",
+                headers = pairHeaders(hkpVersion = 3),
+                body = m1Full,
+            )
+            val tlv = if (resp.body.isNotEmpty()) HapTlv8.decode(resp.body) else emptyMap()
+            val err = tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+            if (resp.statusCode !in 200..299 || err != null) {
+                throw IOException(
+                    "${device.name} non consente il pairing AirPlay 2 (HTTP ${resp.statusCode}, HAP ${err ?: 0}). " +
+                        "Su Apple TV verifica Impostazioni → AirPlay e HomeKit → Consenti accesso: Tutti sulla stessa rete."
+                )
+            }
+            val salt = tlv[HapTlv8.TAG_SALT]
+                ?: throw IOException("Risposta AirPlay 2 M2 priva di Salt.")
+            val pub = tlv[HapTlv8.TAG_PUBLIC_KEY]
+                ?: throw IOException("Risposta AirPlay 2 M2 priva di PublicKey.")
 
-        if (m4Resp.statusCode !in 200..299) {
+            pendingFullPairing = PendingFullHapPairing(
+                conn = freshConn,
+                serverSalt = salt,
+                serverPublicKey = pub,
+                clientPrivateKey = clientPriv,
+                clientPublicKey = clientPub,
+                clientId = clientId,
+            )
+        } catch (ex: Exception) {
+            freshConn.close()
+            throw ex
+        }
+    }
+
+    /**
+     * Performs HAP `/pair-verify` (M1–M4) using persisted Ed25519 credentials and ephemeral X25519 ECDH,
+     * then transitions straight into the encrypted RTSP AirPlay 2 session without any PIN prompt.
+     */
+    private suspend fun tryConnectViaPairVerify(
+        creds: AirPlayPairedCredentials,
+        media: CastMediaRequest,
+        server: LocalCastMediaServer,
+    ): Boolean {
+        val conn = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 8_000)
+        conn.setSoTimeout(10_000)
+        try {
+            val verifyPriv = X25519.generatePrivateKey()
+            val verifyPub = X25519.publicFromPrivate(verifyPriv)
+
+            val m1Body = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_SEQ_NO to byteArrayOf(0x01),
+                    HapTlv8.TAG_PUBLIC_KEY to verifyPub,
+                )
+            )
+            val m2Resp = conn.sendRequest(
+                method = "POST",
+                uri = "/pair-verify",
+                protocol = "HTTP/1.1",
+                headers = pairHeaders(hkpVersion = 3),
+                body = m1Body,
+            )
+            val m2Tlv = if (m2Resp.body.isNotEmpty()) HapTlv8.decode(m2Resp.body) else emptyMap()
+            val m2Err = m2Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+            if (m2Resp.statusCode !in 200..299 || m2Err != null) {
+                conn.close()
+                return false
+            }
+
+            val serverSessionPub = m2Tlv[HapTlv8.TAG_PUBLIC_KEY] ?: run { conn.close(); return false }
+            val encryptedM2 = m2Tlv[HapTlv8.TAG_ENCRYPTED_DATA] ?: run { conn.close(); return false }
+
+            val sharedSecret = X25519.scalarMult(verifyPriv, serverSessionPub)
+            val verifySessionKey = HkdfSha512.derive32(
+                salt = "Pair-Verify-Encrypt-Salt",
+                info = "Pair-Verify-Encrypt-Info",
+                ikm = sharedSecret,
+            )
+            val decryptedM2 = ChaCha20Poly1305.decrypt(
+                key = verifySessionKey,
+                nonce = HapTlv8.padHapNonce8("PV-Msg02"),
+                ciphertextAndTag = encryptedM2,
+            )
+            val m2Inner = HapTlv8.decode(decryptedM2)
+            val atvIdentifier = m2Inner[HapTlv8.TAG_IDENTIFIER] ?: run { conn.close(); return false }
+            val atvSignature = m2Inner[HapTlv8.TAG_SIGNATURE] ?: run { conn.close(); return false }
+
+            if (!atvIdentifier.contentEquals(creds.atvId)) {
+                conn.close()
+                return false
+            }
+            val verifyInfo = serverSessionPub + atvIdentifier + verifyPub
+            if (!Ed25519.verify(creds.atvPublicKey, verifyInfo, atvSignature)) {
+                conn.close()
+                return false
+            }
+
+            // M3: Sign client challenge and send encrypted TLV
+            val clientInfo = verifyPub + creds.clientId + serverSessionPub
+            val clientSig = Ed25519.sign(creds.clientPrivateKey, clientInfo)
+            val innerM3 = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_IDENTIFIER to creds.clientId,
+                    HapTlv8.TAG_SIGNATURE to clientSig,
+                )
+            )
+            val encryptedM3 = ChaCha20Poly1305.encrypt(
+                key = verifySessionKey,
+                nonce = HapTlv8.padHapNonce8("PV-Msg03"),
+                plaintext = innerM3,
+            )
+            val m3Body = HapTlv8.encode(
+                linkedMapOf(
+                    HapTlv8.TAG_SEQ_NO to byteArrayOf(0x03),
+                    HapTlv8.TAG_ENCRYPTED_DATA to encryptedM3,
+                )
+            )
+            val m4Resp = conn.sendRequest(
+                method = "POST",
+                uri = "/pair-verify",
+                protocol = "HTTP/1.1",
+                headers = pairHeaders(hkpVersion = 3),
+                body = m3Body,
+            )
+            val m4Tlv = if (m4Resp.body.isNotEmpty()) HapTlv8.decode(m4Resp.body) else emptyMap()
+            val m4Err = m4Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
+            if (m4Resp.statusCode !in 200..299 || m4Err != null) {
+                conn.close()
+                return false
+            }
+
+            setupAirPlay2SessionAndPlay(conn = conn, sharedKey = sharedSecret, media = media, server = server)
+            return true
+        } catch (ex: Exception) {
             conn.close()
-            throw IOException("AirPlay 2 pair-setup M4 HTTP ${m4Resp.statusCode}.")
+            if (isAirPlay2Session) throw ex
+            return false
         }
+    }
 
-        // Derive Control & Event channel ChaCha20-Poly1305 keys via HKDF-SHA512
-        val sharedKey = proofBundle.sessionKey
+    private suspend fun setupAirPlay2SessionAndPlay(
+        conn: AirPlayWireConnection,
+        sharedKey: ByteArray,
+        media: CastMediaRequest,
+        server: LocalCastMediaServer,
+    ) {
         val ctrlOutKey = HkdfSha512.derive32(CONTROL_SALT, CONTROL_WRITE_INFO, sharedKey)
         val ctrlInKey = HkdfSha512.derive32(CONTROL_SALT, CONTROL_READ_INFO, sharedKey)
 
@@ -651,7 +1051,7 @@ internal class AirPlayCastTransport(
         }
         val eventPort = (setupDict["eventPort"] as? Number)?.toInt() ?: 0
 
-        // Open encrypted AirPlay 2 EventChannel (CRITICAL: client encrypts with Read info, decrypts with Write info!)
+        // Open encrypted AirPlay 2 EventChannel (client encrypts with Read info, decrypts with Write info)
         if (eventPort in 1..65535) {
             val evtOutKey = HkdfSha512.derive32(EVENTS_SALT, EVENTS_READ_INFO, sharedKey)
             val evtInKey = HkdfSha512.derive32(EVENTS_SALT, EVENTS_WRITE_INFO, sharedKey)
@@ -659,7 +1059,7 @@ internal class AirPlayCastTransport(
             for (attempt in 0 until 5) {
                 try {
                     val ec = AirPlayWireConnection.connect(device.host, eventPort, timeoutMs = 4_000)
-                    ec.setSoTimeout(0) // Long-lived reverse event channel
+                    ec.setSoTimeout(0)
                     ec.enableEncryption(outKey = evtOutKey, inKey = evtInKey)
                     connectedEvent = ec
                     break
@@ -675,7 +1075,7 @@ internal class AirPlayCastTransport(
 
         startFeedbackLoop()
 
-        // RTSP RECORD (best-effort; tvOS expects it before /play)
+        // RTSP RECORD (best-effort)
         runCatching {
             ioMutex.withLock {
                 sendRtspLocked(conn = conn, method = "RECORD", uri = rtspUri(conn.localIp))
@@ -683,65 +1083,6 @@ internal class AirPlayCastTransport(
         }
 
         sendAirPlay2Play(media = media, server = server)
-    }
-
-    private fun startHapPairM1M2(soTimeoutMs: Int = 10_000): PendingPinPairing {
-        val conn = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 8_000)
-        conn.setSoTimeout(soTimeoutMs)
-        try {
-            // /pair-pin-start prepares pairing (and triggers on-screen PIN if Apple TV requires one)
-            runCatching {
-                conn.sendRequest(
-                    method = "POST",
-                    uri = "/pair-pin-start",
-                    protocol = "HTTP/1.1",
-                    headers = pairHeaders(),
-                )
-            }
-
-            val m1Body = HapTlv8.encode(
-                linkedMapOf(
-                    HapTlv8.TAG_METHOD to byteArrayOf(0x00),
-                    HapTlv8.TAG_SEQ_NO to byteArrayOf(0x01),
-                    HapTlv8.TAG_FLAGS to byteArrayOf(HapTlv8.FLAG_TRANSIENT_PAIRING.toByte()),
-                )
-            )
-            val m2Resp = conn.sendRequest(
-                method = "POST",
-                uri = "/pair-setup",
-                protocol = "HTTP/1.1",
-                headers = pairHeaders(),
-                body = m1Body,
-            )
-            if (m2Resp.statusCode in listOf(401, 403, 470)) {
-                throw IOException(
-                    "${device.name} ha bloccato il pairing AirPlay 2 (HTTP ${m2Resp.statusCode}). " +
-                        "Su Apple TV apri Impostazioni → AirPlay e HomeKit → Consenti accesso → " +
-                        "Tutti sulla stessa rete (senza codice), oppure usa Browser Smart TV."
-                )
-            }
-            if (m2Resp.statusCode !in 200..299) {
-                throw IOException("AirPlay 2 pair-setup M1 rifiutato (HTTP ${m2Resp.statusCode}).")
-            }
-            val m2Tlv = HapTlv8.decode(m2Resp.body)
-            val m2Err = m2Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
-            if (m2Err != null) {
-                throw IOException("AirPlay 2 pair-setup M2 errore HAP $m2Err.")
-            }
-            val salt = m2Tlv[HapTlv8.TAG_SALT]
-                ?: throw IOException("Risposta AirPlay 2 M2 priva di Salt.")
-            val serverPub = m2Tlv[HapTlv8.TAG_PUBLIC_KEY]
-                ?: throw IOException("Risposta AirPlay 2 M2 priva di PublicKey.")
-
-            return PendingPinPairing(
-                conn = conn,
-                serverSalt = salt,
-                serverPublicKey = serverPub,
-            )
-        } catch (ex: Exception) {
-            conn.close()
-            throw ex
-        }
     }
 
     private suspend fun sendAirPlay2Play(
@@ -841,7 +1182,6 @@ internal class AirPlayCastTransport(
         controlConn = conn
         isAirPlay2Session = false
 
-        // Open AirPlay 1 reverse event channel (best-effort, keeps older Apple TV 2/3 alive!)
         runCatching {
             val rev = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 4_000)
             rev.setSoTimeout(0)
@@ -939,10 +1279,9 @@ internal class AirPlayCastTransport(
                 startPolling(isV2 = false)
             }
             401, 403, 470 -> {
-                // Device rejected unauthenticated AirPlay 1 -> try AirPlay 2 HAP pairing as fallback!
                 conn.close()
                 controlConn = null
-                connectAirPlay2WithPin(pin = null, media = media, server = server)
+                connectAirPlay2(media = media, server = server)
             }
             else -> throw IOException("AirPlay ha risposto con HTTP ${resp.statusCode}.")
         }
@@ -1052,8 +1391,8 @@ internal class AirPlayCastTransport(
         pollJob?.cancel()
         feedbackJob?.cancel()
         eventJob?.cancel()
-        pendingPinPairing?.conn?.close()
-        pendingPinPairing = null
+        pendingFullPairing?.conn?.close()
+        pendingFullPairing = null
 
         withContext(Dispatchers.IO) {
             val conn = controlConn
@@ -1165,7 +1504,7 @@ internal class AirPlayCastTransport(
                         consecutiveErrors = 0
                         val info = parsePlaybackInfo(infoResp.body)
 
-                        // If Apple TV AVPlayer reports an error on direct CDN URL, hot-fallback once to LAN relay!
+                        // If Apple TV AVPlayer reports an error on direct CDN URL, hot-fallback once to LAN relay
                         if (info.hasError && usedDirectUrlForCurrentLoad && !didRelayFallback) {
                             val m = currentMedia
                             val srv = currentServer
@@ -1202,12 +1541,10 @@ internal class AirPlayCastTransport(
                         }
                         onStatusUpdate(state, posMs, durMs, null)
 
-                        // If playback started and later Apple TV cleared duration for >6 polls, user stopped on TV remote
                         if (sawDuration && info.durationMs <= 0L && noDurationPolls >= 6) {
                             onStatusUpdate(CastPlaybackState.ENDED, lastKnownDurationMs, lastKnownDurationMs, null)
                         }
                     } else if (!isV2) {
-                        // AirPlay 1 fallback to /scrub if /playback-info wasn't supported
                         val scrubResp = ioMutex.withLock {
                             conn.sendRequest(
                                 method = "GET",
@@ -1314,17 +1651,16 @@ internal class AirPlayCastTransport(
 
     private fun rtspUri(localIp: String): String = "rtsp://$localIp/$rtspSessionId"
 
-    private fun pairHeaders(): Map<String, String> = linkedMapOf(
+    private fun pairHeaders(hkpVersion: Int): Map<String, String> = linkedMapOf(
         "User-Agent" to PAIR_UA,
         "Connection" to "keep-alive",
-        "X-Apple-HKP" to "4",
+        "X-Apple-HKP" to hkpVersion.toString(),
         "Content-Type" to "application/octet-stream",
     )
 
     private fun generateLocalClientMac(): String {
         val bytes = ByteArray(6)
         SecureRandom().nextBytes(bytes)
-        // Locally administered unicast MAC address
         bytes[0] = ((bytes[0].toInt() and 0xFE) or 0x02).toByte()
         return bytes.joinToString(":") { "%02X".format(Locale.US, it) }
     }

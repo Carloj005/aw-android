@@ -1,19 +1,27 @@
 package com.carloj005.awanime
 
 import com.carloj005.awanime.data.cast.AirPlayCastTransport
+import com.carloj005.awanime.data.cast.AirPlayCredentialStore
+import com.carloj005.awanime.data.cast.AirPlayPairedCredentials
 import com.carloj005.awanime.data.cast.AirPlayWireConnection
 import com.carloj005.awanime.data.cast.BinaryPlistCodec
 import com.carloj005.awanime.data.cast.ChaCha20Poly1305
+import com.carloj005.awanime.data.cast.Ed25519
 import com.carloj005.awanime.data.cast.HapFrameCipher
 import com.carloj005.awanime.data.cast.HapSrp6aClient
 import com.carloj005.awanime.data.cast.HapTlv8
 import com.carloj005.awanime.data.cast.HkdfSha512
+import com.carloj005.awanime.data.cast.X25519
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.InetAddress
@@ -23,6 +31,9 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
 class AirPlayV2CryptoAndProtocolTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private fun hexToBytes(hex: String): ByteArray {
         val clean = hex.replace(" ", "").replace("\n", "")
@@ -298,5 +309,93 @@ class AirPlayV2CryptoAndProtocolTest {
             serverSock.close()
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `x25519 and ed25519 match RFC 7748 and RFC 8032 OpenSSL reference vectors bit-for-bit`() {
+        // RFC 7748 Section 6.1 X25519 official test vector
+        val aPriv = hexToBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        val bPriv = hexToBytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+        val aPub = X25519.publicFromPrivate(aPriv)
+        val bPub = X25519.publicFromPrivate(bPriv)
+        assertEquals("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", bytesToHex(aPub))
+        assertEquals("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", bytesToHex(bPub))
+        val sharedAB = X25519.scalarMult(aPriv, bPub)
+        val sharedBA = X25519.scalarMult(bPriv, aPub)
+        assertEquals("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", bytesToHex(sharedAB))
+        assertArrayEquals(sharedAB, sharedBA)
+
+        // RFC 8032 Section 7.1 Ed25519 seed + OpenSSL signature vector
+        val seed = hexToBytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        val pub = Ed25519.publicKeyFromSeed(seed)
+        assertEquals("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", bytesToHex(pub))
+
+        val msg = "AW-Anime-HAP-M5-Test-Message".toByteArray(StandardCharsets.UTF_8)
+        val sig = Ed25519.sign(seed, msg)
+        assertEquals(
+            "30b42212e03f391331d3d814f76ebbdc86dccf8f2bf4bd437d02b930ab7220c6" +
+                "98ad8795c0dd5f47e6160e2aa26c717634fbc7c0610e255d0adb0bba2b9bee0a",
+            bytesToHex(sig),
+        )
+        assertTrue(Ed25519.verify(pub, msg, sig))
+        val badSig = sig.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+        assertFalse(Ed25519.verify(pub, msg, badSig))
+        assertFalse(Ed25519.verify(pub, "other".toByteArray(StandardCharsets.UTF_8), sig))
+    }
+
+    @Test
+    fun `hap opack name, message nonce padding, pair-verify crypto and credential store work end-to-end`() {
+        val opack = HapTlv8.encodeOpackNameDict("AW Anime")
+        assertEquals("e1446e616d6548415720416e696d65", bytesToHex(opack))
+        assertEquals("0000000050532d4d73673035", bytesToHex(HapTlv8.padHapNonce8("PS-Msg05")))
+
+        // Simulate full Pair-Verify M1-M4 mutual Ed25519 + X25519 + ChaCha20-Poly1305 verification
+        val atvSeed = Ed25519.generateSeed()
+        val atvPub = Ed25519.publicKeyFromSeed(atvSeed)
+        val atvId = "AA:BB:CC:DD:EE:FF".toByteArray(StandardCharsets.UTF_8)
+        val cliSeed = Ed25519.generateSeed()
+        val cliPub = Ed25519.publicKeyFromSeed(cliSeed)
+        val cliId = "aw-client-uuid".toByteArray(StandardCharsets.UTF_8)
+
+        val storeDir = tempFolder.newFolder("airplay_creds")
+        val store = AirPlayCredentialStore(storeDir)
+        store.save(
+            AirPlayPairedCredentials(
+                deviceId = "airplay:test-atv",
+                atvPublicKey = atvPub,
+                clientPrivateKey = cliSeed,
+                atvId = atvId,
+                clientId = cliId,
+            )
+        )
+        // Reload from disk in fresh instance
+        val reloaded = AirPlayCredentialStore(storeDir).get("airplay:test-atv")
+        assertNotNull(reloaded)
+        assertArrayEquals(atvPub, reloaded!!.atvPublicKey)
+        assertArrayEquals(cliSeed, reloaded.clientPrivateKey)
+
+        // Ephemeral X25519 ECDH
+        val cliEphPriv = X25519.generatePrivateKey()
+        val cliEphPub = X25519.publicFromPrivate(cliEphPriv)
+        val atvEphPriv = X25519.generatePrivateKey()
+        val atvEphPub = X25519.publicFromPrivate(atvEphPriv)
+        val shared = X25519.scalarMult(cliEphPriv, atvEphPub)
+        assertArrayEquals(shared, X25519.scalarMult(atvEphPriv, cliEphPub))
+
+        val sessionKey = HkdfSha512.derive32("Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info", shared)
+        val atvSig = Ed25519.sign(atvSeed, atvEphPub + atvId + cliEphPub)
+        val m2Enc = ChaCha20Poly1305.encrypt(
+            sessionKey,
+            HapTlv8.padHapNonce8("PV-Msg02"),
+            HapTlv8.encode(linkedMapOf(HapTlv8.TAG_IDENTIFIER to atvId, HapTlv8.TAG_SIGNATURE to atvSig)),
+        )
+        val m2Dec = HapTlv8.decode(ChaCha20Poly1305.decrypt(sessionKey, HapTlv8.padHapNonce8("PV-Msg02"), m2Enc))
+        assertTrue(Ed25519.verify(reloaded.atvPublicKey, atvEphPub + m2Dec[HapTlv8.TAG_IDENTIFIER]!! + cliEphPub, m2Dec[HapTlv8.TAG_SIGNATURE]!!))
+
+        val cliSig = Ed25519.sign(reloaded.clientPrivateKey, cliEphPub + reloaded.clientId + atvEphPub)
+        assertTrue(Ed25519.verify(cliPub, cliEphPub + reloaded.clientId + atvEphPub, cliSig))
+
+        store.remove("airplay:test-atv")
+        assertNull(AirPlayCredentialStore(storeDir).get("airplay:test-atv"))
     }
 }

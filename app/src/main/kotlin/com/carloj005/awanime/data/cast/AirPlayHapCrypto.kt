@@ -291,7 +291,46 @@ internal object HapTlv8 {
     const val TAG_SEQ_NO = 0x06
     const val TAG_ERROR = 0x07
     const val TAG_BACK_OFF = 0x08
+    const val TAG_SIGNATURE = 0x0A
+    const val TAG_NAME = 0x11
     const val TAG_FLAGS = 0x13
+
+    fun padHapNonce8(label8: String): ByteArray {
+        val raw = label8.toByteArray(StandardCharsets.US_ASCII)
+        require(raw.size == 8) { "HAP message nonce label must be 8 ASCII bytes" }
+        val nonce = ByteArray(12)
+        System.arraycopy(raw, 0, nonce, 4, 8)
+        return nonce
+    }
+
+    /**
+     * Minimal Apple OPACK encoder for single-key dict `{"name": displayName}` used in HAP Pair-Setup M5.
+     */
+    fun encodeOpackNameDict(displayName: String): ByteArray {
+        val nameBytes = displayName.toByteArray(StandardCharsets.UTF_8)
+        val out = ByteArrayOutputStream(16 + nameBytes.size)
+        out.write(0xE1) // dict with 1 entry
+        writeOpackString(out, "name".toByteArray(StandardCharsets.UTF_8))
+        writeOpackString(out, nameBytes)
+        return out.toByteArray()
+    }
+
+    private fun writeOpackString(out: ByteArrayOutputStream, utf8: ByteArray) {
+        val len = utf8.size
+        when {
+            len <= 0x20 -> out.write(0x40 + len)
+            len <= 0xFF -> {
+                out.write(0x61)
+                out.write(len and 0xFF)
+            }
+            else -> {
+                out.write(0x62)
+                out.write(len and 0xFF)
+                out.write((len ushr 8) and 0xFF)
+            }
+        }
+        out.write(utf8)
+    }
 
     const val FLAG_TRANSIENT_PAIRING = 0x10
 
@@ -458,5 +497,246 @@ internal class HapSrp6aClient(
             expectedServerProof = m2,
             sessionKey = sessionKey,
         )
+    }
+}
+
+/**
+ * Pure-Kotlin RFC 7748 X25519 Diffie-Hellman key exchange over Curve25519 (mod 2^255 - 19).
+ * Works identically on Android API 26–36 and JVM unit tests with zero external dependencies.
+ */
+internal object X25519 {
+    private val P = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
+    private val P_MINUS_2 = P.subtract(BigInteger.valueOf(2L))
+    private val A24 = BigInteger.valueOf(121665)
+    private val BASE_POINT = ByteArray(32).apply { this[0] = 9 }
+
+    fun generatePrivateKey(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+
+    fun publicFromPrivate(privateKey: ByteArray): ByteArray = scalarMult(privateKey, BASE_POINT)
+
+    fun scalarMult(scalarBytes: ByteArray, uBytes: ByteArray): ByteArray {
+        require(scalarBytes.size == 32) { "X25519 scalar must be 32 bytes" }
+        require(uBytes.size == 32) { "X25519 u-coordinate must be 32 bytes" }
+
+        val kClamped = scalarBytes.copyOf()
+        kClamped[0] = (kClamped[0].toInt() and 248).toByte()
+        kClamped[31] = (kClamped[31].toInt() and 127).toByte()
+        kClamped[31] = (kClamped[31].toInt() or 64).toByte()
+
+        val uClamped = uBytes.copyOf()
+        uClamped[31] = (uClamped[31].toInt() and 127).toByte()
+
+        val k = leToBigInt(kClamped)
+        val x1 = leToBigInt(uClamped).mod(P)
+
+        var x2 = BigInteger.ONE
+        var z2 = BigInteger.ZERO
+        var x3 = x1
+        var z3 = BigInteger.ONE
+        var swap = 0
+
+        for (t in 254 downTo 0) {
+            val kt = if (k.testBit(t)) 1 else 0
+            swap = swap xor kt
+            if (swap != 0) {
+                val tx = x2; x2 = x3; x3 = tx
+                val tz = z2; z2 = z3; z3 = tz
+            }
+            swap = kt
+
+            val a = x2.add(z2).mod(P)
+            val aa = a.multiply(a).mod(P)
+            val b = x2.subtract(z2).mod(P)
+            val bb = b.multiply(b).mod(P)
+            val e = aa.subtract(bb).mod(P)
+            val c = x3.add(z3).mod(P)
+            val d = x3.subtract(z3).mod(P)
+            val da = d.multiply(a).mod(P)
+            val cb = c.multiply(b).mod(P)
+
+            val sum = da.add(cb).mod(P)
+            val diff = da.subtract(cb).mod(P)
+            x3 = sum.multiply(sum).mod(P)
+            z3 = x1.multiply(diff.multiply(diff).mod(P)).mod(P)
+            x2 = aa.multiply(bb).mod(P)
+            z2 = e.multiply(aa.add(A24.multiply(e)).mod(P)).mod(P)
+        }
+
+        if (swap != 0) {
+            x2 = x3
+            z2 = z3
+        }
+
+        val res = x2.multiply(z2.modPow(P_MINUS_2, P)).mod(P)
+        return bigIntToLe32(res)
+    }
+
+    internal fun leToBigInt(le: ByteArray): BigInteger {
+        val be = ByteArray(le.size)
+        for (i in le.indices) be[i] = le[le.size - 1 - i]
+        return BigInteger(1, be)
+    }
+
+    internal fun bigIntToLe32(v: BigInteger): ByteArray {
+        val out = ByteArray(32)
+        val be = v.toByteArray()
+        var idx = 0
+        for (i in be.size - 1 downTo 0) {
+            if (idx >= 32) break
+            out[idx++] = be[i]
+        }
+        return out
+    }
+}
+
+/**
+ * Pure-Kotlin RFC 8032 Ed25519 digital signatures (keypair, sign, verify) over Twisted Edwards Curve25519.
+ * Works identically on Android API 26–36 and JVM unit tests with zero external crypto dependencies.
+ */
+internal object Ed25519 {
+    private data class ExtPoint(
+        val x: BigInteger,
+        val y: BigInteger,
+        val z: BigInteger,
+        val t: BigInteger,
+    )
+
+    private val P = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
+    private val L = BigInteger.ONE.shiftLeft(252).add(BigInteger("27742317777372353535851937790883648493"))
+    private val D = BigInteger.valueOf(-121665)
+        .multiply(BigInteger.valueOf(121666).modInverse(P))
+        .mod(P)
+    private val TWO_D = D.shiftLeft(1).mod(P)
+    private val SQRT_M1 = BigInteger.valueOf(2L).modPow(P.subtract(BigInteger.ONE).shiftRight(2), P)
+    private val P_PLUS_3_DIV_8 = P.add(BigInteger.valueOf(3)).shiftRight(3)
+    private val IDENTITY = ExtPoint(BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE, BigInteger.ZERO)
+
+    private val BASE: ExtPoint = run {
+        val by = BigInteger.valueOf(4).multiply(BigInteger.valueOf(5).modInverse(P)).mod(P)
+        val bx = recoverX(by, signBit = 0) ?: error("Invalid Ed25519 base point")
+        ExtPoint(bx, by, BigInteger.ONE, bx.multiply(by).mod(P))
+    }
+
+    fun generateSeed(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+
+    fun publicKeyFromSeed(seed: ByteArray): ByteArray {
+        require(seed.size == 32) { "Ed25519 seed must be 32 bytes" }
+        val h = sha512(seed)
+        val s = clampScalar(h.copyOfRange(0, 32))
+        return encodePoint(scalarMult(BASE, s))
+    }
+
+    fun sign(seed: ByteArray, message: ByteArray): ByteArray {
+        require(seed.size == 32) { "Ed25519 seed must be 32 bytes" }
+        val h = sha512(seed)
+        val s = clampScalar(h.copyOfRange(0, 32))
+        val prefix = h.copyOfRange(32, 64)
+        val pubA = encodePoint(scalarMult(BASE, s))
+
+        val r = X25519.leToBigInt(sha512(prefix, message)).mod(L)
+        val capR = encodePoint(scalarMult(BASE, r))
+        val k = X25519.leToBigInt(sha512(capR, pubA, message)).mod(L)
+        val capS = r.add(k.multiply(s)).mod(L)
+        return capR + X25519.bigIntToLe32(capS)
+    }
+
+    fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
+        if (publicKey.size != 32 || signature.size != 64) return false
+        val pointR = decodePoint(signature.copyOfRange(0, 32)) ?: return false
+        val pointA = decodePoint(publicKey) ?: return false
+        val capS = X25519.leToBigInt(signature.copyOfRange(32, 64))
+        if (capS >= L) return false
+
+        val k = X25519.leToBigInt(sha512(signature.copyOfRange(0, 32), publicKey, message)).mod(L)
+        val lhs = encodePoint(scalarMult(BASE, capS))
+        val rhs = encodePoint(pointAdd(pointR, scalarMult(pointA, k)))
+        return MessageDigest.isEqual(lhs, rhs)
+    }
+
+    private fun clampScalar(bytes32: ByteArray): BigInteger {
+        val c = bytes32.copyOf()
+        c[0] = (c[0].toInt() and 248).toByte()
+        c[31] = (c[31].toInt() and 127).toByte()
+        c[31] = (c[31].toInt() or 64).toByte()
+        return X25519.leToBigInt(c)
+    }
+
+    private fun pointAdd(p1: ExtPoint, p2: ExtPoint): ExtPoint {
+        val a = p1.y.subtract(p1.x).multiply(p2.y.subtract(p2.x)).mod(P)
+        val b = p1.y.add(p1.x).multiply(p2.y.add(p2.x)).mod(P)
+        val c = TWO_D.multiply(p1.t).mod(P).multiply(p2.t).mod(P)
+        val d = p1.z.multiply(p2.z).shiftLeft(1).mod(P)
+        val e = b.subtract(a).mod(P)
+        val f = d.subtract(c).mod(P)
+        val g = d.add(c).mod(P)
+        val h = b.add(a).mod(P)
+        return ExtPoint(
+            x = e.multiply(f).mod(P),
+            y = g.multiply(h).mod(P),
+            z = f.multiply(g).mod(P),
+            t = e.multiply(h).mod(P),
+        )
+    }
+
+    private fun scalarMult(point: ExtPoint, scalar: BigInteger): ExtPoint {
+        var result = IDENTITY
+        var addend = point
+        var k = scalar
+        while (k.signum() > 0) {
+            if (k.testBit(0)) {
+                result = pointAdd(result, addend)
+            }
+            addend = pointAdd(addend, addend)
+            k = k.shiftRight(1)
+        }
+        return result
+    }
+
+    private fun encodePoint(pt: ExtPoint): ByteArray {
+        val zInv = pt.z.modInverse(P)
+        val x = pt.x.multiply(zInv).mod(P)
+        val y = pt.y.multiply(zInv).mod(P)
+        val out = X25519.bigIntToLe32(y)
+        if (x.testBit(0)) {
+            out[31] = (out[31].toInt() or 0x80).toByte()
+        }
+        return out
+    }
+
+    private fun decodePoint(encoded: ByteArray): ExtPoint? {
+        if (encoded.size != 32) return null
+        val signBit = (encoded[31].toInt() ushr 7) and 1
+        val yBytes = encoded.copyOf()
+        yBytes[31] = (yBytes[31].toInt() and 0x7F).toByte()
+        val y = X25519.leToBigInt(yBytes)
+        if (y >= P) return null
+        val x = recoverX(y, signBit) ?: return null
+        return ExtPoint(x, y, BigInteger.ONE, x.multiply(y).mod(P))
+    }
+
+    private fun recoverX(y: BigInteger, signBit: Int): BigInteger? {
+        val y2 = y.multiply(y).mod(P)
+        val u = y2.subtract(BigInteger.ONE).mod(P)
+        val v = D.multiply(y2).add(BigInteger.ONE).mod(P)
+        val x2 = u.multiply(v.modInverse(P)).mod(P)
+        if (x2 == BigInteger.ZERO) {
+            return if (signBit == 1) null else BigInteger.ZERO
+        }
+        var x = x2.modPow(P_PLUS_3_DIV_8, P)
+        if (x.multiply(x).mod(P) != x2) {
+            x = x.multiply(SQRT_M1).mod(P)
+        }
+        if (x.multiply(x).mod(P) != x2) return null
+        val xParity = if (x.testBit(0)) 1 else 0
+        if (xParity != signBit) {
+            x = P.subtract(x)
+        }
+        return x
+    }
+
+    private fun sha512(vararg parts: ByteArray): ByteArray {
+        val md = MessageDigest.getInstance("SHA-512")
+        for (p in parts) md.update(p)
+        return md.digest()
     }
 }

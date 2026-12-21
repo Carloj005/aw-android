@@ -37,6 +37,7 @@ class CastManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionMutex = Mutex()
     private val mediaServer = LocalCastMediaServer(mediaHttpClient)
+    private val airPlayCredentialStore = AirPlayCredentialStore(appContext.filesDir)
 
     private val _state = MutableStateFlow(CastSessionUiState())
     val state: StateFlow<CastSessionUiState> = _state.asStateFlow()
@@ -179,6 +180,7 @@ class CastManager(
                     )
                     CastProtocol.AIRPLAY -> AirPlayCastTransport(
                         device = device,
+                        credentialStore = airPlayCredentialStore,
                         onStatusUpdate = ::onTransportStatus,
                         onDisconnected = ::onTransportErrorOrDisconnect,
                     )

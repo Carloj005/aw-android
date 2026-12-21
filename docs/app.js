@@ -1,12 +1,12 @@
 (() => {
   const REPO = "Carloj005/aw-android";
   const FALLBACK_RELEASE = {
-    tag_name: "v1.9.1",
-    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.1/AW-Anime-v1.9.1.apk",
-    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.1/AW-Anime-v1.9.1.apk.sha256",
+    tag_name: "v1.9.2",
+    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.2/AW-Anime-v1.9.2.apk",
+    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.2/AW-Anime-v1.9.2.apk.sha256",
     size_mb: "4.7 MB",
     date: "Ultima release",
-    notes: "Supporto completo AirPlay 2 per Apple TV moderne (abbinamento sicuro, codice PIN a 4 cifre se richiesto, auto-relay streaming) e banner errori TV sempre visibile nel player.",
+    notes: "Risolto errore HTTP 470 su Apple TV con codice AirPlay attivo: abbinamento completo con codice a 4 cifre e riconnessioni successive automatiche senza più chiedere il codice.",
   };
 
   // 1. Theme toggle (Dark / Light Material You)
