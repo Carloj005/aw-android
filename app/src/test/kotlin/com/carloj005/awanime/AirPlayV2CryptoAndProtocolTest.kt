@@ -398,4 +398,92 @@ class AirPlayV2CryptoAndProtocolTest {
         store.remove("airplay:test-atv")
         assertNull(AirPlayCredentialStore(storeDir).get("airplay:test-atv"))
     }
+
+    @Test
+    fun `tvos 26 PTP setup bplist (16+ keys), nested POST command envelope and EventChannel playbackState and FCUP decode cleanly`() {
+        // 16-entry PTP SETUP dictionary (tests extended >=15 bplist00 dict length marker 0xDF 0x10 0x10)
+        val peer = linkedMapOf<String, Any>(
+            "ID" to "11111111-2222-3333-4444-555555555555",
+            "Addresses" to listOf("192.168.1.42"),
+            "DeviceType" to 0,
+            "SupportsClockPortMatchingOverride" to true,
+        )
+        val ptpSetup = linkedMapOf<String, Any>(
+            "timingProtocol" to "PTP",
+            "timingPeerInfo" to peer,
+            "timingPeerList" to listOf(peer),
+            "sessionUUID" to "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "sessionCorrelationUUID" to "11111111-2222-3333-4444-555555555555",
+            "updateSessionRequest" to false,
+            "statsCollectionEnabled" to false,
+            "isMultiSelectAirPlay" to false,
+            "deviceID" to "02:AA:BB:CC:DD:EE",
+            "macAddress" to "02:AA:BB:CC:DD:EE",
+            "model" to "iPhone14,3",
+            "name" to "AW Anime",
+            "osName" to "iPhone OS",
+            "osVersion" to "16.5",
+            "osBuildVersion" to "20F66",
+            "sourceVersion" to "690.7.1",
+        )
+        val ptpBytes = BinaryPlistCodec.encode(ptpSetup)
+        val decodedPtp = BinaryPlistCodec.decodeDict(ptpBytes)
+        assertEquals(16, decodedPtp.size)
+        assertEquals("PTP", decodedPtp["timingProtocol"])
+        @Suppress("UNCHECKED_CAST")
+        val decodedPeerList = decodedPtp["timingPeerList"] as List<Map<String, Any?>>
+        assertEquals(1, decodedPeerList.size)
+        assertEquals(listOf("192.168.1.42"), decodedPeerList[0]["Addresses"])
+
+        // Double-wrapped POST /command insertPlayQueueItem envelope (tvOS 18–27)
+        val cmd = linkedMapOf<String, Any>(
+            "type" to "insertPlayQueueItem",
+            "item" to linkedMapOf<String, Any>(
+                "uuid" to "ITEM-UUID-1",
+                "Content-Location" to "https://vixcloud.cc/playlist/804748?token=abc&h=1",
+                "mediaType" to "file",
+                "IsTLSEnabled" to true,
+                "playerLoggingID" to "P/AWA",
+                "Start-Position" to linkedMapOf("flags" to 1, "value" to 120L, "epoch" to 0, "timescale" to 1),
+            ),
+        )
+        val envelopeBytes = AirPlayCastTransport.buildCommandEnvelope(cmd)
+        val decodedEvent = AirPlayCastTransport.decodeEventPayload(envelopeBytes)
+        assertNotNull(decodedEvent)
+        assertEquals("insertPlayQueueItem", decodedEvent!!["type"])
+        @Suppress("UNCHECKED_CAST")
+        val item = decodedEvent["item"] as Map<String, Any?>
+        assertEquals("P/AWA", item["playerLoggingID"])
+        assertTrue((item["playerLoggingID"] as String).length <= 6)
+        assertEquals(true, item["IsTLSEnabled"])
+
+        // EventChannel playbackState & FCUP unhandledURL decoding
+        val playbackEventBytes = AirPlayCastTransport.buildCommandEnvelope(
+            linkedMapOf(
+                "type" to "playbackState",
+                "name" to "playing",
+                "position" to 42.5,
+                "duration" to 1440.0,
+            )
+        )
+        val pbDecoded = AirPlayCastTransport.decodeEventPayload(playbackEventBytes)!!
+        assertEquals("playbackState", pbDecoded["type"])
+        assertEquals("playing", pbDecoded["name"])
+        assertEquals(42.5, (pbDecoded["position"] as Number).toDouble(), 0.001)
+
+        val fcupEventBytes = AirPlayCastTransport.buildCommandEnvelope(
+            linkedMapOf(
+                "kind" to "request",
+                "type" to "unhandledURL",
+                "messageID" to "1",
+                "request" to linkedMapOf(
+                    "FCUP_Response_URL" to "https://vixcloud.cc/playlist/123",
+                    "FCUP_Response_RequestID" to 7,
+                ),
+            )
+        )
+        val fcupDecoded = AirPlayCastTransport.decodeEventPayload(fcupEventBytes)!!
+        assertEquals("unhandledURL", fcupDecoded["type"])
+        assertEquals("request", fcupDecoded["kind"])
+    }
 }

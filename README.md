@@ -4,6 +4,11 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.3 — Protocollo Video AirPlay 2 Moderno per tvOS 18–26+ (`PTP` + `POST /command` + FCUP)
+- **Fix Timeout Post-Pairing su Apple TV con tvOS 18 / tvOS 26.6+ (`AirPlayCastEngine.kt`, `LocalCastMediaServer.kt`)**:
+  - Implementata la nuova pipeline video AirPlay 2 introdotta nelle versioni recenti di tvOS: sessione `SETUP` con timing `PTP`, connessione `EventChannel` cifrato, registrazione Remote Control Session (`type=130`, `controlType=1`), avvio riproduzione tramite `POST /command` (`insertPlayQueueItem`, `setProperty`, `setRate` in doppio `bplist00`), avvio `/feedback` solo dopo la coda comandi e lettura stato live da `EventChannel` (evitando il vecchio `GET /playback-info` deprecato su tvOS 26).
+  - Aggiunto gestore FCUP (`unhandledURL` su `EventChannel`) per servire playlist/chiavi HLS quando Apple TV non può scaricarle direttamente, mantenendo fallback automatico al vecchio `POST /play` per tvOS 13–17 e TV di terze parti.
+
 ## Novità v1.9.2 — Pairing HAP Completo AirPlay 2 (Fix HTTP 470 con Codice 4 Cifre & Riconnessione Senza PIN)
 - **Full HAP Pair-Setup (M1–M6) + `/pair-verify` (M1–M4) in Pure-Kotlin (`AirPlayHapCrypto.kt`, `AirPlayCredentialStore.kt`, `AirPlayCastEngine.kt`)**:
   - Implementati `X25519` (RFC 7748) e `Ed25519` (RFC 8032) pure-Kotlin (compatibili Android API 26–36) + fallback automatico quando Apple TV rifiuta il transient pairing (`Flags=0x10`) con **HTTP 470**: passa subito a pairing completo `X-Apple-HKP: 3` riusando il codice a 4 cifre già comparso sulla TV.

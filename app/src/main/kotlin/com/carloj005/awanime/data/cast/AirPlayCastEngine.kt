@@ -136,7 +136,7 @@ internal class AirPlayWireConnection(
         }
 
         val transferEnc = headers["transfer-encoding"].orEmpty().lowercase(Locale.ROOT)
-        val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 4 * 1024 * 1024) ?: 0
+        val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 8 * 1024 * 1024) ?: 0
         val body = when {
             "chunked" in transferEnc -> readChunkedBody()
             contentLen > 0 -> readExactFromBuffer(contentLen)
@@ -183,15 +183,15 @@ internal class AirPlayWireConnection(
 
     private fun readChunkedBody(): ByteArray {
         val baos = ByteArrayOutputStream()
-        while (baos.size() < 4 * 1024 * 1024) {
+        while (baos.size() < 8 * 1024 * 1024) {
             val sizeLine = readCrLfLineFromBuffer().trim()
             val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: break
             if (chunkSize <= 0) {
-                readCrLfLineFromBuffer() // trailing CRLF
+                readCrLfLineFromBuffer()
                 break
             }
             baos.write(readExactFromBuffer(chunkSize))
-            readCrLfLineFromBuffer() // chunk terminator CRLF
+            readCrLfLineFromBuffer()
         }
         return baos.toByteArray()
     }
@@ -280,17 +280,21 @@ internal class AirPlayWireConnection(
 }
 
 /**
- * Pure-Kotlin AirPlay 2 + AirPlay 1 transport for Apple TV (tvOS 13–18+) & AirPlay Smart TVs.
+ * Pure-Kotlin AirPlay 2 (tvOS 13–27+) & AirPlay 1 transport for Apple TV & AirPlay Smart TVs.
  *
- * Supports all three Apple TV AirPlay 2 authentication modes automatically:
- * 1) Saved credentials -> silent `/pair-verify` (X25519 + Ed25519, `X-Apple-HKP: 3`) with 0 PIN prompts.
+ * Authentication modes:
+ * 1) Saved Ed25519 credentials -> silent `/pair-verify` (X25519 + Ed25519, `X-Apple-HKP: 3`).
  * 2) Open Apple TV -> HAP Transient Pairing (M1–M4, `X-Apple-HKP: 4`, `Flags=0x10`, PIN `3939`).
- * 3) Code/PIN Apple TV -> Full HAP Pair-Setup (M1–M6, `X-Apple-HKP: 3`, no `Flags=0x10`) with
- *    interactive 4-digit PIN dialog -> persists Ed25519 credentials -> runs `/pair-verify`.
+ * 3) PIN/Code Apple TV -> Full HAP Pair-Setup (M1–M6, `X-Apple-HKP: 3`, no `Flags`) -> saves
+ *    Ed25519 keys in `AirPlayCredentialStore` -> verifies via `/pair-verify`.
  *
- * After encryption is enabled (HKDF-SHA512 + ChaCha20-Poly1305 1024-byte HAP framing):
- * RTSP/1.0 SETUP (bplist00) -> encrypted EventChannel -> periodic /feedback -> RECORD ->
- * binary plist POST /play + POST /rate?value=1.000000 + live GET /playback-info polling.
+ * Video Playback modes:
+ * - Modern tvOS 18 / tvOS 26+ (Remote Control Session): PTP `SETUP` -> encrypted `EventChannel` ->
+ *   `RECORD` -> `GET /info` -> RCS `SETUP` (`type=130`, `controlType=1`) -> `POST /command`
+ *   (`insertPlayQueueItem`, `setProperty`, `setRate`) -> delayed `/feedback` -> live state & FCUP
+ *   `unhandledURL` handling over `EventChannel` (never calls deprecated `GET /playback-info`).
+ * - Legacy AirPlay 2 (tvOS 13–17 / 3rd-party receivers without RCS): `POST /play` + `/rate` + `/playback-info`.
+ * - Legacy AirPlay 1 (Apple TV 2/3, Kodi, AirScreen): persistent keep-alive HTTP/1.1 + `/reverse`.
  */
 internal class AirPlayCastTransport(
     override val device: CastDevice,
@@ -325,8 +329,11 @@ internal class AirPlayCastTransport(
         private const val EVENTS_WRITE_INFO = "Events-Write-Encryption-Key"
         private const val EVENTS_READ_INFO = "Events-Read-Encryption-Key"
 
-        private const val PAIR_UA = "AirPlay/320.20"
+        internal const val RCS_CLIENT_TYPE_UUID = "A6B27562-B43A-4F2D-B75F-82391E250194"
+
+        private const val PAIR_UA = "AirPlay/870.14.1"
         private const val RTSP_UA = "AirPlay/550.10"
+        private const val COMMAND_UA = "AirPlay/960.13.1"
         private const val LEGACY_UA = "MediaControl/1.0"
         private const val BPLIST_CT = "application/x-apple-binary-plist"
 
@@ -349,6 +356,25 @@ internal class AirPlayCastTransport(
             return (featureBits and BIT_UNIFIED_MEDIA_CONTROL) != 0L ||
                 (featureBits and BIT_COREUTILS_PAIRING) != 0L ||
                 (featureBits and BIT_AIRPLAY_VIDEO_V2) != 0L
+        }
+
+        internal fun buildCommandEnvelope(command: Map<String, Any>): ByteArray {
+            val inner = BinaryPlistCodec.encode(command)
+            return BinaryPlistCodec.encode(
+                linkedMapOf("params" to linkedMapOf("data" to inner))
+            )
+        }
+
+        internal fun decodeEventPayload(body: ByteArray): Map<String, Any?>? {
+            if (!BinaryPlistCodec.isBinaryPlist(body)) return null
+            val outer = runCatching { BinaryPlistCodec.decodeDict(body) }.getOrNull() ?: return null
+            val params = outer["params"] as? Map<*, *>
+            val innerBytes = params?.get("data") as? ByteArray
+            return if (innerBytes != null && BinaryPlistCodec.isBinaryPlist(innerBytes)) {
+                runCatching { BinaryPlistCodec.decodeDict(innerBytes) }.getOrNull() ?: outer
+            } else {
+                outer
+            }
         }
 
         internal fun parseScrubResponse(body: String): Pair<Long, Long>? {
@@ -388,6 +414,7 @@ internal class AirPlayCastTransport(
     private val playSessionId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
     private val playUuid = UUID.randomUUID().toString()
     private val setupSessionUuid = UUID.randomUUID().toString().uppercase(Locale.ROOT)
+    private val sessionCorrelationUuid = UUID.randomUUID().toString().uppercase(Locale.ROOT)
     private val rtspSessionId = (SecureRandom().nextInt() and 0x7FFF_FFFF).coerceAtLeast(10_000)
     private val dacpId = "%016X".format(Locale.US, SecureRandom().nextLong())
     private val activeRemote = (SecureRandom().nextInt() and 0x7FFF_FFFF).coerceAtLeast(1000)
@@ -402,9 +429,21 @@ internal class AirPlayCastTransport(
     @Volatile
     private var isAirPlay2Session = false
     @Volatile
+    private var useCommandMode = false
+    @Volatile
+    private var rcsStreamId = 1
+    @Volatile
+    private var currentItemUuid = UUID.randomUUID().toString().uppercase(Locale.ROOT)
+    @Volatile
     private var closed = false
     @Volatile
     private var lastKnownDurationMs = 0L
+    @Volatile
+    private var trackedPositionMs = 0L
+    @Volatile
+    private var trackedState = CastPlaybackState.BUFFERING
+    @Volatile
+    private var videoEverStarted = false
     @Volatile
     private var usedDirectUrlForCurrentLoad = false
     @Volatile
@@ -417,6 +456,7 @@ internal class AirPlayCastTransport(
     private var eventJob: Job? = null
     private var feedbackJob: Job? = null
     private var pollJob: Job? = null
+    private var positionTickerJob: Job? = null
 
     override suspend fun load(media: CastMediaRequest, server: LocalCastMediaServer): Result<Unit> =
         withContext(Dispatchers.IO) {
@@ -424,6 +464,7 @@ internal class AirPlayCastTransport(
                 currentMedia = media
                 currentServer = server
                 lastKnownDurationMs = media.durationMs
+                trackedPositionMs = media.startPositionMs
 
                 if (device.airplayAcl == 1) {
                     throw IOException(
@@ -433,12 +474,12 @@ internal class AirPlayCastTransport(
                     )
                 }
 
-                // If we already have an established live session, just send the new /play URL
+                // If we already have an established live session, load the new episode directly
                 if (controlConn != null && controlConn?.isClosed == false) {
-                    if (isAirPlay2Session) {
-                        sendAirPlay2Play(media, server)
-                    } else {
-                        sendAirPlay1Play(media, server)
+                    when {
+                        isAirPlay2Session && useCommandMode -> sendAirPlay2CommandPlay(media, server, replacingPrevious = true)
+                        isAirPlay2Session -> sendAirPlay2LegacyPlay(media, server)
+                        else -> sendAirPlay1Play(media, server)
                     }
                     return@runCatching
                 }
@@ -479,6 +520,7 @@ internal class AirPlayCastTransport(
             currentMedia = media
             currentServer = server
             lastKnownDurationMs = media.durationMs
+            trackedPositionMs = media.startPositionMs
 
             val existing = pendingFullPairing
             pendingFullPairing = null
@@ -487,7 +529,6 @@ internal class AirPlayCastTransport(
                 existing
             } else {
                 existing?.conn?.close()
-                // Socket expired while user typed -> pop up a fresh code and ask user to re-enter
                 openFullHapPairSetupM1M2(existingConn = null)
                 throw AirPlayPinRequiredException(
                     isPassword = isPwd,
@@ -506,7 +547,6 @@ internal class AirPlayCastTransport(
                 saltBytes = pairSession.serverSalt,
             )
 
-            // M3: SRP client public key + proof (X-Apple-HKP: 3)
             val m3Body = HapTlv8.encode(
                 linkedMapOf(
                     HapTlv8.TAG_SEQ_NO to byteArrayOf(0x03),
@@ -525,7 +565,7 @@ internal class AirPlayCastTransport(
                 )
             } catch (ex: Exception) {
                 conn.close()
-                throw IOException("Errore verifica codice su ${device.name}: ${ex.message}", ex)
+                throw IOException("[AirPlay2/M3-M4] Errore verifica codice su ${device.name}: ${ex.message}", ex)
             }
 
             val m4Tlv = if (m4Resp.body.isNotEmpty()) HapTlv8.decode(m4Resp.body) else emptyMap()
@@ -546,7 +586,7 @@ internal class AirPlayCastTransport(
             }
             if (m4Err != null || m4Resp.statusCode !in 200..299) {
                 conn.close()
-                throw IOException("Pairing AirPlay 2 M4 fallito (HTTP ${m4Resp.statusCode}, HAP ${m4Err ?: 0}).")
+                throw IOException("[AirPlay2/M4] Pairing fallito (HTTP ${m4Resp.statusCode}, HAP ${m4Err ?: 0}).")
             }
 
             // M5: Exchange signed Ed25519 long-term identity encrypted under Pair-Setup-Encrypt key
@@ -593,17 +633,17 @@ internal class AirPlayCastTransport(
                 )
             } catch (ex: Exception) {
                 conn.close()
-                throw IOException("Errore completamento pairing M5 su ${device.name}: ${ex.message}", ex)
+                throw IOException("[AirPlay2/M5-M6] Errore completamento pairing su ${device.name}: ${ex.message}", ex)
             }
             conn.close()
 
             val m6Tlv = if (m6Resp.body.isNotEmpty()) HapTlv8.decode(m6Resp.body) else emptyMap()
             val m6Err = m6Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
             if (m6Resp.statusCode !in 200..299 || m6Err != null) {
-                throw IOException("Pairing AirPlay 2 M6 rifiutato (HTTP ${m6Resp.statusCode}, HAP ${m6Err ?: 0}).")
+                throw IOException("[AirPlay2/M6] Pairing rifiutato (HTTP ${m6Resp.statusCode}, HAP ${m6Err ?: 0}).")
             }
             val encryptedM6 = m6Tlv[HapTlv8.TAG_ENCRYPTED_DATA]
-                ?: throw IOException("Risposta AirPlay 2 M6 priva di dati cifrati.")
+                ?: throw IOException("[AirPlay2/M6] Risposta priva di dati cifrati.")
 
             val decryptedM6 = ChaCha20Poly1305.decrypt(
                 key = pairEncryptKey,
@@ -612,9 +652,9 @@ internal class AirPlayCastTransport(
             )
             val m6Inner = HapTlv8.decode(decryptedM6)
             val atvId = m6Inner[HapTlv8.TAG_IDENTIFIER]
-                ?: throw IOException("Risposta AirPlay 2 M6 priva di Identifier.")
+                ?: throw IOException("[AirPlay2/M6] Risposta priva di Identifier.")
             val atvPubKey = m6Inner[HapTlv8.TAG_PUBLIC_KEY]
-                ?: throw IOException("Risposta AirPlay 2 M6 priva di PublicKey.")
+                ?: throw IOException("[AirPlay2/M6] Risposta priva di PublicKey.")
 
             val savedCreds = AirPlayPairedCredentials(
                 deviceId = device.id,
@@ -625,10 +665,12 @@ internal class AirPlayCastTransport(
             )
             credentialStore?.save(savedCreds)
 
-            // Immediately connect via /pair-verify using our newly paired credentials!
+            // Small settle delay after closing pairing socket so tvOS releases the pairing state cleanly
+            delay(150L)
+
             val verified = tryConnectViaPairVerify(savedCreds, media, server)
             if (!verified) {
-                throw IOException("Abbinamento salvato, ma verifica sessione su ${device.name} non riuscita. Riprova.")
+                throw IOException("Abbinamento salvato, ma /pair-verify su ${device.name} non riuscito. Riprova.")
             }
         }
     }
@@ -644,15 +686,21 @@ internal class AirPlayCastTransport(
         if (txtBits != 0L) {
             return isAirPlay2FeatureBits(txtBits)
         }
+        // Prefer model/name heuristic before touching /info unencrypted (tvOS 26 dislikes pre-auth /info)
+        if (device.model.contains("AppleTV", ignoreCase = true) ||
+            device.name.contains("Apple TV", ignoreCase = true)
+        ) {
+            return true
+        }
         return runCatching {
-            val probe = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 4_000)
+            val probe = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 3_500)
             try {
                 val resp = probe.sendRequest(
                     method = "GET",
                     uri = "/info",
                     protocol = "HTTP/1.1",
                     headers = mapOf(
-                        "User-Agent" to RTSP_UA,
+                        "User-Agent" to COMMAND_UA,
                         "Connection" to "close",
                     ),
                 )
@@ -661,24 +709,19 @@ internal class AirPlayCastTransport(
                     val rawFeat = (dict["features"] as? Number)?.toLong() ?: 0L
                     if (rawFeat != 0L) return@runCatching isAirPlay2FeatureBits(rawFeat)
                 }
-                device.model.contains("AppleTV", ignoreCase = true) ||
-                    device.name.contains("Apple TV", ignoreCase = true)
+                false
             } finally {
                 probe.close()
             }
-        }.getOrElse {
-            device.model.contains("AppleTV", ignoreCase = true) ||
-                device.name.contains("Apple TV", ignoreCase = true)
-        }
+        }.getOrDefault(false)
     }
 
     private suspend fun connectAirPlay2(media: CastMediaRequest, server: LocalCastMediaServer) {
         // Path A: Try saved Ed25519 credentials via silent /pair-verify first!
         val existingCreds = credentialStore?.get(device.id)
         if (existingCreds != null) {
-            val verifiedOk = runCatching { tryConnectViaPairVerify(existingCreds, media, server) }.getOrDefault(false)
+            val verifiedOk = tryConnectViaPairVerify(existingCreds, media, server)
             if (verifiedOk) return
-            // Saved pairing rejected (e.g., user reset pairings on Apple TV) -> clear and re-pair
             credentialStore.remove(device.id)
         }
 
@@ -720,8 +763,6 @@ internal class AirPlayCastTransport(
             val m2Err = m2Tlv[HapTlv8.TAG_ERROR]?.firstOrNull()?.toInt()?.and(0xFF)
 
             if (m2Resp.statusCode in listOf(401, 403, 470) || m2Err != null) {
-                // Apple TV requires full HAP pairing (and likely already displayed the 4-digit PIN
-                // after /pair-pin-start!) -> switch seamlessly to Full HAP M1-M2 (X-Apple-HKP: 3, no Flags=0x10)!
                 triggerFullHapPinDialog(existingConn = conn)
                 return
             }
@@ -730,7 +771,7 @@ internal class AirPlayCastTransport(
             val serverPub = m2Tlv[HapTlv8.TAG_PUBLIC_KEY]
             if (m2Resp.statusCode !in 200..299 || salt == null || serverPub == null) {
                 conn.close()
-                throw IOException("AirPlay 2 pair-setup M2 non valido (HTTP ${m2Resp.statusCode}).")
+                throw IOException("[AirPlay2/Transient-M2] Risposta non valida (HTTP ${m2Resp.statusCode}).")
             }
 
             val srp = HapSrp6aClient(username = "Pair-Setup", pin = "3939")
@@ -763,7 +804,7 @@ internal class AirPlayCastTransport(
             }
             if (m4Err != null || m4Resp.statusCode !in 200..299) {
                 conn.close()
-                throw IOException("AirPlay 2 transient pairing M4 rifiutato (HTTP ${m4Resp.statusCode}, HAP ${m4Err ?: 0}).")
+                throw IOException("[AirPlay2/Transient-M4] Rifiutato (HTTP ${m4Resp.statusCode}, HAP ${m4Err ?: 0}).")
             }
 
             setupAirPlay2SessionAndPlay(conn = conn, sharedKey = proofBundle.sessionKey, media = media, server = server)
@@ -786,11 +827,6 @@ internal class AirPlayCastTransport(
         throw AirPlayPinRequiredException(isPassword = isPwd, message = prompt)
     }
 
-    /**
-     * Starts Full HAP Pair-Setup M1–M2 (`X-Apple-HKP: 3`, NO `Flags=0x10`).
-     * Reuses an already-open socket after a 470 transient rejection when possible so the 4-digit PIN
-     * already shown on Apple TV remains valid without flickering; otherwise opens a fresh connection.
-     */
     private suspend fun openFullHapPairSetupM1M2(existingConn: AirPlayWireConnection?) {
         pendingFullPairing?.conn?.close()
         pendingFullPairing = null
@@ -806,8 +842,6 @@ internal class AirPlayCastTransport(
             )
         )
 
-        // Attempt 1: If we already sent /pair-pin-start on existingConn, try M1 (no Flags) directly on it
-        // so the exact 4-digit PIN already visible on Apple TV stays valid!
         if (existingConn != null && !existingConn.isClosed) {
             val reused = runCatching {
                 existingConn.setSoTimeout(90_000)
@@ -843,7 +877,6 @@ internal class AirPlayCastTransport(
             delay(150L)
         }
 
-        // Attempt 2: Fresh TCP connection with /pair-pin-start + M1 (X-Apple-HKP: 3, no Flags)
         val freshConn = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 8_000)
         freshConn.setSoTimeout(90_000)
         try {
@@ -871,9 +904,9 @@ internal class AirPlayCastTransport(
                 )
             }
             val salt = tlv[HapTlv8.TAG_SALT]
-                ?: throw IOException("Risposta AirPlay 2 M2 priva di Salt.")
+                ?: throw IOException("[AirPlay2/M2] Risposta priva di Salt.")
             val pub = tlv[HapTlv8.TAG_PUBLIC_KEY]
-                ?: throw IOException("Risposta AirPlay 2 M2 priva di PublicKey.")
+                ?: throw IOException("[AirPlay2/M2] Risposta priva di PublicKey.")
 
             pendingFullPairing = PendingFullHapPairing(
                 conn = freshConn,
@@ -889,17 +922,13 @@ internal class AirPlayCastTransport(
         }
     }
 
-    /**
-     * Performs HAP `/pair-verify` (M1–M4) using persisted Ed25519 credentials and ephemeral X25519 ECDH,
-     * then transitions straight into the encrypted RTSP AirPlay 2 session without any PIN prompt.
-     */
     private suspend fun tryConnectViaPairVerify(
         creds: AirPlayPairedCredentials,
         media: CastMediaRequest,
         server: LocalCastMediaServer,
     ): Boolean {
         val conn = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 8_000)
-        conn.setSoTimeout(10_000)
+        conn.setSoTimeout(12_000)
         try {
             val verifyPriv = X25519.generatePrivateKey()
             val verifyPub = X25519.publicFromPrivate(verifyPriv)
@@ -952,7 +981,6 @@ internal class AirPlayCastTransport(
                 return false
             }
 
-            // M3: Sign client challenge and send encrypted TLV
             val clientInfo = verifyPub + creds.clientId + serverSessionPub
             val clientSig = Ed25519.sign(creds.clientPrivateKey, clientInfo)
             val innerM3 = HapTlv8.encode(
@@ -995,6 +1023,16 @@ internal class AirPlayCastTransport(
         }
     }
 
+    /**
+     * Exact tvOS 18–27 AirPlay 2 video setup sequence (with automatic fallback for older tvOS 13–17):
+     * 1) Enable HAP ChaCha20-Poly1305 control encryption.
+     * 2) RTSP SETUP with PTP timing (`timingPeerInfo` + `timingPeerList`), falling back to NTP if rejected.
+     * 3) Connect encrypted EventChannel (`Events-Salt`) BEFORE issuing play commands.
+     * 4) RTSP RECORD.
+     * 5) Encrypted GET /info -> register Remote Control Session (`type=130, controlType=1`).
+     * 6) Issue play queue commands via `POST /command` (or legacy `POST /play` if RCS unsupported).
+     * 7) Start `/feedback` keep-alive ONLY AFTER play commands finish (starting earlier drops tvOS 26!).
+     */
     private suspend fun setupAirPlay2SessionAndPlay(
         conn: AirPlayWireConnection,
         sharedKey: ByteArray,
@@ -1004,44 +1042,87 @@ internal class AirPlayCastTransport(
         val ctrlOutKey = HkdfSha512.derive32(CONTROL_SALT, CONTROL_WRITE_INFO, sharedKey)
         val ctrlInKey = HkdfSha512.derive32(CONTROL_SALT, CONTROL_READ_INFO, sharedKey)
 
-        conn.setSoTimeout(15_000)
+        conn.setSoTimeout(20_000)
         conn.enableEncryption(outKey = ctrlOutKey, inKey = ctrlInKey)
         controlConn = conn
         isAirPlay2Session = true
 
-        // Bind local UDP timing port for RTSP SETUP
-        val udpTiming = DatagramSocket(0)
-        timingSocket = udpTiming
-        val timingPort = udpTiming.localPort
-
-        // RTSP SETUP (bplist00)
-        val setupPayload = linkedMapOf<String, Any>(
-            "deviceID" to clientMac,
+        // 1. Try modern PTP video SETUP first (required on tvOS 18 / 26+ so playback & EventChannel stay alive!)
+        val peer = linkedMapOf<String, Any>(
+            "ID" to sessionCorrelationUuid,
+            "Addresses" to listOf(conn.localIp),
+            "DeviceType" to 0,
+            "SupportsClockPortMatchingOverride" to true,
+        )
+        val ptpSetupPayload = linkedMapOf<String, Any>(
+            "timingProtocol" to "PTP",
+            "timingPeerInfo" to peer,
+            "timingPeerList" to listOf(peer),
             "sessionUUID" to setupSessionUuid,
-            "timingPort" to timingPort,
-            "timingProtocol" to "NTP",
-            "isMultiSelectAirPlay" to true,
-            "groupContainsGroupLeader" to false,
+            "sessionCorrelationUUID" to sessionCorrelationUuid,
+            "updateSessionRequest" to false,
+            "statsCollectionEnabled" to false,
+            "isMultiSelectAirPlay" to false,
+            "deviceID" to clientMac,
             "macAddress" to clientMac,
             "model" to "iPhone14,3",
             "name" to "AW Anime",
-            "osBuildVersion" to "20F66",
             "osName" to "iPhone OS",
             "osVersion" to "16.5",
-            "senderSupportsRelay" to false,
+            "osBuildVersion" to "20F66",
             "sourceVersion" to "690.7.1",
-            "statsCollectionEnabled" to false,
         )
-        val setupResp = ioMutex.withLock {
-            sendRtspLocked(
-                conn = conn,
-                method = "SETUP",
-                uri = rtspUri(conn.localIp),
-                bplistBody = setupPayload,
-            )
+
+        var setupResp = try {
+            ioMutex.withLock {
+                sendRtspLocked(
+                    conn = conn,
+                    method = "SETUP",
+                    uri = rtspUri(conn.localIp),
+                    bplistBody = ptpSetupPayload,
+                )
+            }
+        } catch (ex: Exception) {
+            throw IOException("[AirPlay2/SETUP-PTP] ${ex.message}", ex)
         }
+
+        // Fall back to NTP SETUP only if an older non-PTP AirPlay 2 receiver rejected PTP
         if (setupResp.statusCode !in 200..299) {
-            throw IOException("AirPlay 2 SETUP fallito (HTTP ${setupResp.statusCode}).")
+            val udpTiming = DatagramSocket(0)
+            timingSocket = udpTiming
+            val ntpSetupPayload = linkedMapOf<String, Any>(
+                "deviceID" to clientMac,
+                "sessionUUID" to setupSessionUuid,
+                "sessionCorrelationUUID" to sessionCorrelationUuid,
+                "timingPort" to udpTiming.localPort,
+                "timingProtocol" to "NTP",
+                "isMultiSelectAirPlay" to true,
+                "groupContainsGroupLeader" to false,
+                "macAddress" to clientMac,
+                "model" to "iPhone14,3",
+                "name" to "AW Anime",
+                "osBuildVersion" to "20F66",
+                "osName" to "iPhone OS",
+                "osVersion" to "16.5",
+                "senderSupportsRelay" to false,
+                "sourceVersion" to "690.7.1",
+                "statsCollectionEnabled" to false,
+            )
+            setupResp = try {
+                ioMutex.withLock {
+                    sendRtspLocked(
+                        conn = conn,
+                        method = "SETUP",
+                        uri = rtspUri(conn.localIp),
+                        bplistBody = ntpSetupPayload,
+                    )
+                }
+            } catch (ex: Exception) {
+                throw IOException("[AirPlay2/SETUP-NTP] ${ex.message}", ex)
+            }
+            if (setupResp.statusCode !in 200..299) {
+                throw IOException("[AirPlay2/SETUP] Rifiutato (HTTP ${setupResp.statusCode}).")
+            }
         }
 
         val setupDict = if (BinaryPlistCodec.isBinaryPlist(setupResp.body)) {
@@ -1051,7 +1132,7 @@ internal class AirPlayCastTransport(
         }
         val eventPort = (setupDict["eventPort"] as? Number)?.toInt() ?: 0
 
-        // Open encrypted AirPlay 2 EventChannel (client encrypts with Read info, decrypts with Write info)
+        // 2. Open encrypted EventChannel (client encrypts with Read info, decrypts with Write info)
         if (eventPort in 1..65535) {
             val evtOutKey = HkdfSha512.derive32(EVENTS_SALT, EVENTS_READ_INFO, sharedKey)
             val evtInKey = HkdfSha512.derive32(EVENTS_SALT, EVENTS_WRITE_INFO, sharedKey)
@@ -1064,7 +1145,7 @@ internal class AirPlayCastTransport(
                     connectedEvent = ec
                     break
                 } catch (_: Exception) {
-                    if (attempt < 4) delay(300L)
+                    if (attempt < 4) delay(250L)
                 }
             }
             if (connectedEvent != null) {
@@ -1073,24 +1154,184 @@ internal class AirPlayCastTransport(
             }
         }
 
-        startFeedbackLoop()
-
-        // RTSP RECORD (best-effort)
+        // 3. RTSP RECORD (before RCS setup, matching real iOS/tvOS sender order)
         runCatching {
             ioMutex.withLock {
                 sendRtspLocked(conn = conn, method = "RECORD", uri = rtspUri(conn.localIp))
             }
         }
 
-        sendAirPlay2Play(media = media, server = server)
+        // 4. Register Remote Control Session (type=130, controlType=1) to enable POST /command on tvOS 18–27
+        val rcsRegistered = setupRemoteControlSession(conn)
+        useCommandMode = rcsRegistered
+
+        // 5. Issue play commands BEFORE starting /feedback (interleaved /feedback drops tvOS 26!)
+        if (rcsRegistered) {
+            sendAirPlay2CommandPlay(media = media, server = server, replacingPrevious = false)
+        } else {
+            sendAirPlay2LegacyPlay(media = media, server = server)
+        }
+
+        // 6. Start periodic /feedback keep-alive AFTER play queue setup completed
+        startFeedbackLoop()
     }
 
-    private suspend fun sendAirPlay2Play(
+    private suspend fun setupRemoteControlSession(conn: AirPlayWireConnection): Boolean {
+        val psi = runCatching {
+            val infoResp = ioMutex.withLock {
+                conn.sendRequest(
+                    method = "GET",
+                    uri = "/info",
+                    protocol = "HTTP/1.1",
+                    headers = linkedMapOf(
+                        "User-Agent" to COMMAND_UA,
+                        "Connection" to "keep-alive",
+                    ),
+                )
+            }
+            if (infoResp.statusCode in 200..299 && BinaryPlistCodec.isBinaryPlist(infoResp.body)) {
+                BinaryPlistCodec.decodeDict(infoResp.body)["psi"]?.toString()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        val channelPrefix = psi ?: clientMac
+        val rcsPayload = linkedMapOf<String, Any>(
+            "streams" to listOf(
+                linkedMapOf<String, Any>(
+                    "type" to 130,
+                    "controlType" to 1,
+                    "channelID" to "$channelPrefix-RCS-1",
+                    "clientUUID" to UUID.randomUUID().toString().uppercase(Locale.ROOT),
+                    "clientTypeUUID" to RCS_CLIENT_TYPE_UUID,
+                )
+            )
+        )
+
+        return runCatching {
+            val resp = ioMutex.withLock {
+                sendRtspLocked(
+                    conn = conn,
+                    method = "SETUP",
+                    uri = rtspUri(conn.localIp),
+                    bplistBody = rcsPayload,
+                )
+            }
+            if (resp.statusCode !in 200..299 || !BinaryPlistCodec.isBinaryPlist(resp.body)) {
+                return@runCatching false
+            }
+            val dict = BinaryPlistCodec.decodeDict(resp.body)
+            val streams = dict["streams"] as? List<*>
+            val firstStream = streams?.firstOrNull() as? Map<*, *> ?: return@runCatching false
+            rcsStreamId = (firstStream["streamID"] as? Number)?.toInt() ?: 1
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Drives modern tvOS 18–27 video playback through `POST /command` play-queue commands.
+     */
+    private suspend fun sendAirPlay2CommandPlay(
+        media: CastMediaRequest,
+        server: LocalCastMediaServer,
+        replacingPrevious: Boolean,
+        forceRelay: Boolean = false,
+    ) {
+        val conn = controlConn ?: throw IOException("[AirPlay2/CMD] Connessione non attiva.")
+        val (targetUrl, isDirect) = resolveStreamUrl(media, server, forceRelay)
+        usedDirectUrlForCurrentLoad = isDirect
+
+        val previousUuid = currentItemUuid
+        val itemUuid = UUID.randomUUID().toString().uppercase(Locale.ROOT)
+        currentItemUuid = itemUuid
+        videoEverStarted = false
+        trackedPositionMs = media.startPositionMs
+        trackedState = CastPlaybackState.BUFFERING
+
+        if (replacingPrevious) {
+            runCatching {
+                ioMutex.withLock {
+                    sendCommandLocked(
+                        conn,
+                        linkedMapOf(
+                            "type" to "removePlayQueueItem",
+                            "item" to linkedMapOf("uuid" to previousUuid),
+                        ),
+                    )
+                }
+            }
+        }
+
+        val startSecLong = (media.startPositionMs.coerceAtLeast(0L) / 1000L)
+        val startSecDouble = (media.startPositionMs.coerceAtLeast(0L) / 1000.0)
+        val itemDict = linkedMapOf<String, Any>(
+            "uuid" to itemUuid,
+            "Content-Location" to targetUrl,
+            "mediaType" to "file",
+            "IsTLSEnabled" to targetUrl.startsWith("https://", ignoreCase = true),
+            "playbackRestrictions" to 0,
+            "referenceRestrictions" to 2,
+            "supportsIntegratedTimeline" to false,
+            "snapTimeToPausePlayback" to false,
+            "clientBundleID" to "com.carloj005.awanime",
+            "clientProcName" to "AWA",
+            // CRITICAL: tvOS closes the connection with no error if playerLoggingID exceeds 6 characters!
+            "playerLoggingID" to "P/AWA",
+            "playerItemLoggingID" to "I/AWA.01",
+            "Start-Position-Seconds" to startSecDouble,
+            "Start-Position" to linkedMapOf<String, Any>(
+                "flags" to 1,
+                "value" to startSecLong,
+                "epoch" to 0,
+                "timescale" to 1,
+            ),
+        )
+
+        val commands = listOf<Pair<String, Map<String, Any>>>(
+            "insertPlayQueueItem" to linkedMapOf("type" to "insertPlayQueueItem", "item" to itemDict),
+            "setProperty(dateRange)" to linkedMapOf(
+                "type" to "setProperty",
+                "property" to "isInterestedInDateRange",
+                "value" to true,
+                "item" to linkedMapOf("uuid" to itemUuid),
+            ),
+            "setProperty(actionAtItemEnd)" to linkedMapOf(
+                "type" to "setProperty",
+                "property" to "actionAtItemEnd",
+                "value" to 1,
+            ),
+            "setRate(1.0)" to linkedMapOf(
+                "type" to "setRate",
+                "rate" to 1.0,
+            ),
+        )
+
+        for ((label, cmd) in commands) {
+            val resp = try {
+                ioMutex.withLock { sendCommandLocked(conn, cmd) }
+            } catch (ex: Exception) {
+                throw IOException("[AirPlay2/CMD-$label] ${ex.message}", ex)
+            }
+            if (resp.statusCode !in 200..299) {
+                throw IOException("[AirPlay2/CMD-$label] Apple TV ha risposto HTTP ${resp.statusCode}.")
+            }
+        }
+
+        onStatusUpdate(CastPlaybackState.BUFFERING, media.startPositionMs, media.durationMs, null)
+        startCommandPositionTicker()
+    }
+
+    /**
+     * Legacy AirPlay 2 video playback (`POST /play` + `/playback-info`) for older tvOS 13–17
+     * and third-party AirPlay 2 receivers that do not advertise a Remote Control Session (type 130).
+     */
+    private suspend fun sendAirPlay2LegacyPlay(
         media: CastMediaRequest,
         server: LocalCastMediaServer,
         forceRelay: Boolean = false,
     ) {
-        val conn = controlConn ?: throw IOException("Connessione AirPlay 2 non attiva.")
+        val conn = controlConn ?: throw IOException("[AirPlay2/PLAY] Connessione non attiva.")
         val (targetUrl, isDirect) = resolveStreamUrl(media, server, forceRelay)
         usedDirectUrlForCurrentLoad = isDirect
 
@@ -1116,36 +1357,37 @@ internal class AirPlayCastTransport(
 
         var lastStatus = 0
         for (attempt in 0 until 3) {
-            val resp = ioMutex.withLock {
-                conn.sendRequest(
-                    method = "POST",
-                    uri = "/play",
-                    protocol = "HTTP/1.1",
-                    headers = linkedMapOf(
-                        "User-Agent" to RTSP_UA,
-                        "Content-Type" to BPLIST_CT,
-                        "X-Apple-ProtocolVersion" to "1",
-                        "X-Apple-Session-ID" to playSessionId,
-                        "X-Apple-Stream-ID" to "1",
-                    ),
-                    body = playBytes,
-                )
+            val resp = try {
+                ioMutex.withLock {
+                    conn.sendRequest(
+                        method = "POST",
+                        uri = "/play",
+                        protocol = "HTTP/1.1",
+                        headers = linkedMapOf(
+                            "User-Agent" to RTSP_UA,
+                            "Content-Type" to BPLIST_CT,
+                            "X-Apple-ProtocolVersion" to "1",
+                            "X-Apple-Session-ID" to playSessionId,
+                            "X-Apple-Stream-ID" to "1",
+                        ),
+                        body = playBytes,
+                    )
+                }
+            } catch (ex: Exception) {
+                throw IOException("[AirPlay2/PLAY] ${ex.message}", ex)
             }
             lastStatus = resp.statusCode
-            if (resp.statusCode in 200..299) {
-                break
-            }
+            if (resp.statusCode in 200..299) break
             if (resp.statusCode == 500 && attempt < 2) {
                 delay(700L)
                 continue
             }
-            throw IOException("AirPlay 2 /play ha risposto con HTTP ${resp.statusCode}.")
+            throw IOException("[AirPlay2/PLAY] HTTP ${resp.statusCode}.")
         }
         if (lastStatus !in 200..299) {
-            throw IOException("AirPlay 2 /play fallito (HTTP $lastStatus).")
+            throw IOException("[AirPlay2/PLAY] Fallito (HTTP $lastStatus).")
         }
 
-        // Essential AirPlay 2 follow-up commands: without /rate?value=1.000000 tvOS stays paused!
         ioMutex.withLock {
             runCatching {
                 sendRtspLocked(
@@ -1173,7 +1415,7 @@ internal class AirPlayCastTransport(
         }
 
         onStatusUpdate(CastPlaybackState.BUFFERING, media.startPositionMs, media.durationMs, null)
-        startPolling(isV2 = true)
+        startLegacyPolling(isV2 = true)
     }
 
     private suspend fun connectAirPlay1(media: CastMediaRequest, server: LocalCastMediaServer) {
@@ -1181,6 +1423,7 @@ internal class AirPlayCastTransport(
         conn.setSoTimeout(15_000)
         controlConn = conn
         isAirPlay2Session = false
+        useCommandMode = false
 
         runCatching {
             val rev = AirPlayWireConnection.connect(device.host, device.port, timeoutMs = 4_000)
@@ -1213,7 +1456,7 @@ internal class AirPlayCastTransport(
         server: LocalCastMediaServer,
         forceRelay: Boolean = false,
     ) {
-        val conn = controlConn ?: throw IOException("Connessione AirPlay 1 non attiva.")
+        val conn = controlConn ?: throw IOException("[AirPlay1/PLAY] Connessione non attiva.")
         val (targetUrl, isDirect) = resolveStreamUrl(media, server, forceRelay)
         usedDirectUrlForCurrentLoad = isDirect
 
@@ -1276,14 +1519,14 @@ internal class AirPlayCastTransport(
                         if (!closed) seekTo(media.startPositionMs)
                     }
                 }
-                startPolling(isV2 = false)
+                startLegacyPolling(isV2 = false)
             }
             401, 403, 470 -> {
                 conn.close()
                 controlConn = null
                 connectAirPlay2(media = media, server = server)
             }
-            else -> throw IOException("AirPlay ha risposto con HTTP ${resp.statusCode}.")
+            else -> throw IOException("[AirPlay1/PLAY] HTTP ${resp.statusCode}.")
         }
     }
 
@@ -1318,32 +1561,41 @@ internal class AirPlayCastTransport(
         throw IOException("Nessuno stream disponibile per AirPlay.")
     }
 
-    override suspend fun play(): Result<Unit> = sendRate(1)
+    override suspend fun play(): Result<Unit> = sendRate(1.0)
 
-    override suspend fun pause(): Result<Unit> = sendRate(0)
+    override suspend fun pause(): Result<Unit> = sendRate(0.0)
 
-    private suspend fun sendRate(rate: Int): Result<Unit> = withContext(Dispatchers.IO) {
+    private suspend fun sendRate(rate: Double): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val conn = controlConn ?: throw IOException("AirPlay non connesso.")
             val resp = ioMutex.withLock {
-                if (isAirPlay2Session) {
-                    sendRtspLocked(conn, method = "POST", uri = "/rate?value=$rate.000000")
-                } else {
-                    conn.sendRequest(
-                        method = "POST",
-                        uri = "/rate?value=$rate.000000",
-                        protocol = "HTTP/1.1",
-                        headers = linkedMapOf(
-                            "User-Agent" to LEGACY_UA,
-                            "Connection" to "keep-alive",
-                            "X-Apple-Session-ID" to playSessionId,
-                        ),
-                    )
+                when {
+                    isAirPlay2Session && useCommandMode -> {
+                        sendCommandLocked(conn, linkedMapOf("type" to "setRate", "rate" to rate))
+                    }
+                    isAirPlay2Session -> {
+                        val intRate = if (rate > 0.1) 1 else 0
+                        sendRtspLocked(conn, method = "POST", uri = "/rate?value=$intRate.000000")
+                    }
+                    else -> {
+                        val intRate = if (rate > 0.1) 1 else 0
+                        conn.sendRequest(
+                            method = "POST",
+                            uri = "/rate?value=$intRate.000000",
+                            protocol = "HTTP/1.1",
+                            headers = linkedMapOf(
+                                "User-Agent" to LEGACY_UA,
+                                "Connection" to "keep-alive",
+                                "X-Apple-Session-ID" to playSessionId,
+                            ),
+                        )
+                    }
                 }
             }
             if (resp.statusCode !in 200..299) {
                 throw IOException("AirPlay rate HTTP ${resp.statusCode}")
             }
+            trackedState = if (rate > 0.1) CastPlaybackState.PLAYING else CastPlaybackState.PAUSED
             Unit
         }
     }
@@ -1351,30 +1603,63 @@ internal class AirPlayCastTransport(
     override suspend fun seekTo(positionMs: Long): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val conn = controlConn ?: throw IOException("AirPlay non connesso.")
-            val sec = String.format(Locale.US, "%.3f", positionMs.coerceAtLeast(0L) / 1000.0)
+            val safeMs = positionMs.coerceAtLeast(0L)
+            trackedPositionMs = safeMs
+            val sec = String.format(Locale.US, "%.3f", safeMs / 1000.0)
             val resp = ioMutex.withLock {
-                if (isAirPlay2Session) {
-                    conn.sendRequest(
-                        method = "POST",
-                        uri = "/scrub?position=$sec",
-                        protocol = "HTTP/1.1",
-                        headers = linkedMapOf(
-                            "User-Agent" to RTSP_UA,
-                            "X-Apple-Session-ID" to playSessionId,
-                            "X-Apple-ProtocolVersion" to "1",
-                        ),
-                    )
-                } else {
-                    conn.sendRequest(
-                        method = "POST",
-                        uri = "/scrub?position=$sec",
-                        protocol = "HTTP/1.1",
-                        headers = linkedMapOf(
-                            "User-Agent" to LEGACY_UA,
-                            "Connection" to "keep-alive",
-                            "X-Apple-Session-ID" to playSessionId,
-                        ),
-                    )
+                when {
+                    isAirPlay2Session && useCommandMode -> {
+                        val cmdResp = sendCommandLocked(
+                            conn,
+                            linkedMapOf(
+                                "type" to "setCurrentTime",
+                                "time" to linkedMapOf(
+                                    "flags" to 1,
+                                    "value" to safeMs,
+                                    "epoch" to 0,
+                                    "timescale" to 1000,
+                                ),
+                                "item" to linkedMapOf("uuid" to currentItemUuid),
+                            ),
+                        )
+                        if (cmdResp.statusCode in 200..299) cmdResp else {
+                            conn.sendRequest(
+                                method = "POST",
+                                uri = "/scrub?position=$sec",
+                                protocol = "HTTP/1.1",
+                                headers = linkedMapOf(
+                                    "User-Agent" to COMMAND_UA,
+                                    "X-Apple-Session-ID" to setupSessionUuid,
+                                    "X-Apple-ProtocolVersion" to "1",
+                                    "X-Apple-StreamID" to rcsStreamId.toString(),
+                                ),
+                            )
+                        }
+                    }
+                    isAirPlay2Session -> {
+                        conn.sendRequest(
+                            method = "POST",
+                            uri = "/scrub?position=$sec",
+                            protocol = "HTTP/1.1",
+                            headers = linkedMapOf(
+                                "User-Agent" to RTSP_UA,
+                                "X-Apple-Session-ID" to playSessionId,
+                                "X-Apple-ProtocolVersion" to "1",
+                            ),
+                        )
+                    }
+                    else -> {
+                        conn.sendRequest(
+                            method = "POST",
+                            uri = "/scrub?position=$sec",
+                            protocol = "HTTP/1.1",
+                            headers = linkedMapOf(
+                                "User-Agent" to LEGACY_UA,
+                                "Connection" to "keep-alive",
+                                "X-Apple-Session-ID" to playSessionId,
+                            ),
+                        )
+                    }
                 }
             }
             if (resp.statusCode !in 200..299) {
@@ -1389,6 +1674,7 @@ internal class AirPlayCastTransport(
     override suspend fun stopAndClose() {
         closed = true
         pollJob?.cancel()
+        positionTickerJob?.cancel()
         feedbackJob?.cancel()
         eventJob?.cancel()
         pendingFullPairing?.conn?.close()
@@ -1401,15 +1687,30 @@ internal class AirPlayCastTransport(
                 runCatching {
                     ioMutex.withLock {
                         conn.setSoTimeout(2_000)
-                        conn.sendRequest(
-                            method = "POST",
-                            uri = "/stop",
-                            protocol = "HTTP/1.1",
-                            headers = linkedMapOf(
-                                "User-Agent" to if (isAirPlay2Session) RTSP_UA else LEGACY_UA,
-                                "X-Apple-Session-ID" to playSessionId,
-                            ),
-                        )
+                        if (isAirPlay2Session && useCommandMode) {
+                            runCatching { sendCommandLocked(conn, linkedMapOf("type" to "setRate", "rate" to 0.0)) }
+                            runCatching {
+                                sendCommandLocked(
+                                    conn,
+                                    linkedMapOf(
+                                        "type" to "removePlayQueueItem",
+                                        "item" to linkedMapOf("uuid" to currentItemUuid),
+                                    ),
+                                )
+                            }
+                        } else {
+                            runCatching {
+                                conn.sendRequest(
+                                    method = "POST",
+                                    uri = "/stop",
+                                    protocol = "HTTP/1.1",
+                                    headers = linkedMapOf(
+                                        "User-Agent" to if (isAirPlay2Session) RTSP_UA else LEGACY_UA,
+                                        "X-Apple-Session-ID" to playSessionId,
+                                    ),
+                                )
+                            }
+                        }
                         if (isAirPlay2Session) {
                             runCatching {
                                 sendRtspLocked(
@@ -1437,6 +1738,8 @@ internal class AirPlayCastTransport(
             while (isActive && !closed && !evtConn.isClosed) {
                 try {
                     val req = evtConn.readMessage()
+
+                    // Always acknowledge immediately so Apple TV keeps the session alive
                     val replyHeaders = LinkedHashMap<String, String>()
                     replyHeaders["Content-Length"] = "0"
                     replyHeaders["Audio-Latency"] = "0"
@@ -1448,8 +1751,134 @@ internal class AirPlayCastTransport(
                         reason = "OK",
                         headers = replyHeaders,
                     )
+
+                    if (req.body.isNotEmpty()) {
+                        val event = decodeEventPayload(req.body)
+                        if (event != null) {
+                            handleAirPlay2Event(event)
+                        }
+                    }
                 } catch (_: Exception) {
                     break
+                }
+            }
+        }
+    }
+
+    private fun handleAirPlay2Event(event: Map<String, Any?>) {
+        val type = event["type"]?.toString().orEmpty()
+        val kind = event["kind"]?.toString().orEmpty()
+
+        // tvOS 26/27 FCUP: Apple TV asks the sender to fetch an HLS playlist/key it couldn't load directly
+        if (type == "unhandledURL" && kind == "request") {
+            scope.launch { answerUnhandledUrl(event) }
+            return
+        }
+
+        if (type == "playbackState") {
+            val params = event["params"] as? Map<*, *>
+            val stateName = (params?.get("playbackState") as? String ?: event["name"] as? String)
+                ?.lowercase(Locale.ROOT)
+
+            val durMs = extractTimeMs(event, "duration")
+                ?: params?.let { extractTimeMs(it, "duration") }
+                ?: lastKnownDurationMs
+            if (durMs > 0L) lastKnownDurationMs = durMs
+
+            val posMs = extractTimeMs(event, "position")
+                ?: extractTimeMs(event, "currentTime")
+                ?: params?.let { extractTimeMs(it, "position") ?: extractTimeMs(it, "currentTime") }
+                ?: trackedPositionMs
+            if (posMs > 0L) trackedPositionMs = posMs
+
+            val mappedState = when (stateName) {
+                "playing" -> {
+                    videoEverStarted = true
+                    CastPlaybackState.PLAYING
+                }
+                "paused" -> CastPlaybackState.PAUSED
+                "loading", "buffering" -> CastPlaybackState.BUFFERING
+                "stopped", "idle" -> if (videoEverStarted) CastPlaybackState.ENDED else CastPlaybackState.PAUSED
+                else -> trackedState
+            }
+            trackedState = mappedState
+            onStatusUpdate(mappedState, trackedPositionMs, lastKnownDurationMs, null)
+            return
+        }
+
+        if (type == "notification") {
+            val notifName = event["name"]?.toString().orEmpty()
+            if (notifName.equals("itemPlayedToEnd", ignoreCase = true)) {
+                trackedState = CastPlaybackState.ENDED
+                onStatusUpdate(CastPlaybackState.ENDED, lastKnownDurationMs, lastKnownDurationMs, null)
+            }
+        }
+    }
+
+    private suspend fun answerUnhandledUrl(event: Map<String, Any?>) {
+        val conn = controlConn ?: return
+        val srv = currentServer ?: return
+        val messageId = event["messageID"] ?: return
+        val reqObj = event["request"] as? Map<*, *> ?: return
+        val url = reqObj["FCUP_Response_URL"] as? String ?: return
+        val reqId = (reqObj["FCUP_Response_RequestID"] as? Number)?.toLong() ?: 0L
+        val rawHeaders = reqObj["FCUP_Response_Headers"] as? Map<*, *>
+        val headerMap = LinkedHashMap<String, String>()
+        if (rawHeaders != null) {
+            for ((k, v) in rawHeaders) {
+                if (k != null && v != null) headerMap[k.toString()] = v.toString()
+            }
+        }
+
+        val (status, respHeaders, data) = srv.fetchForFcup(url, headerMap)
+        val reply = linkedMapOf<String, Any>(
+            "kind" to "response",
+            "messageID" to messageId,
+            "type" to "unhandledURL",
+            "response" to linkedMapOf<String, Any>(
+                "FCUP_Response_URL" to url,
+                "FCUP_Response_RequestID" to reqId,
+                "FCUP_Response_StatusCode" to status,
+                "FCUP_Response_Headers" to respHeaders,
+                "FCUP_Response_Data" to data,
+            ),
+        )
+        runCatching {
+            ioMutex.withLock { sendCommandLocked(conn, reply) }
+        }
+    }
+
+    private fun extractTimeMs(map: Map<*, *>, key: String): Long? {
+        val raw = map[key] ?: return null
+        return when (raw) {
+            is Number -> (raw.toDouble() * 1000.0).toLong().takeIf { it > 0L }
+            is Map<*, *> -> {
+                val value = (raw["value"] as? Number)?.toDouble() ?: return null
+                val scale = (raw["timescale"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 1.0
+                ((value / scale) * 1000.0).toLong().takeIf { it >= 0L }
+            }
+            else -> null
+        }
+    }
+
+    private fun startCommandPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = scope.launch {
+            while (isActive && !closed) {
+                delay(1_000L)
+                val conn = controlConn ?: break
+                if (conn.isClosed) {
+                    if (!closed) onDisconnected("Connessione AirPlay con ${device.name} chiusa.")
+                    break
+                }
+                if (trackedState == CastPlaybackState.PLAYING) {
+                    val maxDur = lastKnownDurationMs
+                    trackedPositionMs = if (maxDur > 0L) {
+                        (trackedPositionMs + 1_000L).coerceAtMost(maxDur)
+                    } else {
+                        trackedPositionMs + 1_000L
+                    }
+                    onStatusUpdate(CastPlaybackState.PLAYING, trackedPositionMs, lastKnownDurationMs, null)
                 }
             }
         }
@@ -1458,20 +1887,33 @@ internal class AirPlayCastTransport(
     private fun startFeedbackLoop() {
         feedbackJob?.cancel()
         feedbackJob = scope.launch {
+            var consecutiveFailures = 0
             while (isActive && !closed) {
                 delay(2_200L)
                 val conn = controlConn ?: break
-                if (conn.isClosed) break
-                runCatching {
+                if (conn.isClosed) {
+                    if (!closed) onDisconnected("Connessione AirPlay con ${device.name} chiusa.")
+                    break
+                }
+                val ok = runCatching {
                     ioMutex.withLock {
                         sendRtspLocked(conn = conn, method = "POST", uri = "/feedback")
+                    }
+                }.isSuccess
+                if (ok) {
+                    consecutiveFailures = 0
+                } else {
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 5 && !closed) {
+                        onDisconnected("Connessione AirPlay con ${device.name} persa.")
+                        break
                     }
                 }
             }
         }
     }
 
-    private fun startPolling(isV2: Boolean) {
+    private fun startLegacyPolling(isV2: Boolean) {
         pollJob?.cancel()
         pollJob = scope.launch {
             var consecutiveErrors = 0
@@ -1504,14 +1946,13 @@ internal class AirPlayCastTransport(
                         consecutiveErrors = 0
                         val info = parsePlaybackInfo(infoResp.body)
 
-                        // If Apple TV AVPlayer reports an error on direct CDN URL, hot-fallback once to LAN relay
                         if (info.hasError && usedDirectUrlForCurrentLoad && !didRelayFallback) {
                             val m = currentMedia
                             val srv = currentServer
                             if (m != null && srv != null) {
                                 didRelayFallback = true
                                 runCatching {
-                                    if (isV2) sendAirPlay2Play(m, srv, forceRelay = true)
+                                    if (isV2) sendAirPlay2LegacyPlay(m, srv, forceRelay = true)
                                     else sendAirPlay1Play(m, srv, forceRelay = true)
                                 }
                                 continue
@@ -1618,6 +2059,32 @@ internal class AirPlayCastTransport(
             positionMs = (posSec * 1000.0).toLong().coerceAtLeast(0L),
             durationMs = (durSec * 1000.0).toLong().coerceAtLeast(0L),
             rate = rate,
+        )
+    }
+
+    private fun sendCommandLocked(
+        conn: AirPlayWireConnection,
+        command: Map<String, Any>,
+    ): AirPlayWireMessage {
+        val cseq = cseqCounter.getAndIncrement()
+        val bodyBytes = buildCommandEnvelope(command)
+        val headers = linkedMapOf(
+            "User-Agent" to COMMAND_UA,
+            "Content-Type" to BPLIST_CT,
+            "CSeq" to cseq.toString(),
+            "DACP-ID" to dacpId,
+            "Active-Remote" to activeRemote.toString(),
+            "Client-Instance" to dacpId,
+            "X-Apple-ProtocolVersion" to "1",
+            "X-Apple-Session-ID" to setupSessionUuid,
+            "X-Apple-StreamID" to rcsStreamId.toString(),
+        )
+        return conn.sendRequest(
+            method = "POST",
+            uri = "/command",
+            protocol = "HTTP/1.1",
+            headers = headers,
+            body = bodyBytes,
         )
     }
 

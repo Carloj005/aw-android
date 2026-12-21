@@ -3,6 +3,11 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.3
+
+🛠️ Correzioni
+• Aggiunto supporto completo al nuovo protocollo video AirPlay di tvOS 18 e tvOS 26+: risolve il timeout dopo l'abbinamento del codice su Apple TV avviando subito il video tramite coda AirPlay moderna, sincronizzazione PTP e gestione automatica delle richieste playlist da Apple TV.
+
 ## v1.9.2
 
 🛠️ Correzioni

@@ -138,15 +138,72 @@ class LocalCastMediaServer(
     fun isDirectUrlAccessibleWithoutReferer(url: String): Boolean {
         if (!UrlSecurityPolicy.isTrustedMediaUrl(url)) return false
         return runCatching {
+            val probeClient = mediaHttpClient.newBuilder()
+                .callTimeout(3_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .build()
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "AppleCoreMedia/1.0.0.21J354 (Apple TV; U; CPU OS 17_0 like Mac OS X; en_us)")
                 .header("Range", "bytes=0-127")
                 .build()
-            mediaHttpClient.newCall(req).execute().use { resp ->
+            probeClient.newCall(req).execute().use { resp ->
                 resp.code == 200 || resp.code == 206
             }
         }.getOrDefault(false)
+    }
+
+    /**
+     * Fetches a trusted upstream playlist/key URL on behalf of Apple TV when tvOS 26+ sends
+     * an `unhandledURL` (FCUP) request on the AirPlay 2 EventChannel.
+     * Strictly enforces `UrlSecurityPolicy.isTrustedMediaUrl` and an 8 MiB response cap.
+     */
+    fun fetchForFcup(
+        url: String,
+        requestedHeaders: Map<String, String>,
+    ): Triple<Int, Map<String, String>, ByteArray> {
+        if (!UrlSecurityPolicy.isTrustedMediaUrl(url)) {
+            return Triple(403, emptyMap(), ByteArray(0))
+        }
+        val skippedReq = setOf("accept-encoding", "host")
+        val skippedResp = setOf("connection", "content-encoding", "content-length", "keep-alive", "transfer-encoding")
+        val maxBytes = 8 * 1024 * 1024
+        return runCatching {
+            val fcupClient = mediaHttpClient.newBuilder()
+                .callTimeout(15_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .build()
+            val ref = activeMedia?.referer?.ifBlank { "https://vixcloud.cc/" } ?: "https://vixcloud.cc/"
+            val reqBuilder = Request.Builder().url(url)
+            for ((k, v) in requestedHeaders) {
+                if (k.lowercase(Locale.ROOT) !in skippedReq) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            reqBuilder.header("Referer", ref)
+            reqBuilder.header("Origin", ref.trimEnd('/'))
+            fcupClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val baos = ByteArrayOutputStream()
+                val stream = resp.body?.byteStream()
+                if (stream != null) {
+                    val buf = ByteArray(32 * 1024)
+                    while (baos.size() < maxBytes) {
+                        val n = stream.read(buf, 0, minOf(buf.size, maxBytes - baos.size()))
+                        if (n <= 0) break
+                        baos.write(buf, 0, n)
+                    }
+                }
+                val bytes = baos.toByteArray()
+                val outHeaders = LinkedHashMap<String, String>()
+                for (name in resp.headers.names()) {
+                    if (name.lowercase(Locale.ROOT) !in skippedResp) {
+                        resp.header(name)?.let { outHeaders[name] = it }
+                    }
+                }
+                outHeaders["Content-Length"] = bytes.size.toString()
+                Triple(resp.code, outHeaders, bytes)
+            }
+        }.getOrElse {
+            Triple(502, emptyMap(), ByteArray(0))
+        }
     }
 
     @Synchronized
