@@ -204,6 +204,8 @@ fun PlayerScreen(
     var isSeeking by remember { mutableStateOf(false) }
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var seekFeedback by remember { mutableStateOf<String?>(null) }
+    var lastLocalSeekTargetMs by remember(session.currentIndex) { mutableLongStateOf(-1L) }
+    var lastLocalSeekAtMs by remember(session.currentIndex) { mutableLongStateOf(0L) }
 
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     var speedIdx by remember { mutableIntStateOf(1) }
@@ -362,11 +364,20 @@ fun PlayerScreen(
         )
     }
 
-    // Pause local ExoPlayer while actively casting to an external TV
+    // Pause local ExoPlayer while actively casting, and sync timestamp back if TV disconnects (e.g. Siri Remote Back)
+    var wasCastingActive by remember { mutableStateOf(false) }
     LaunchedEffect(isCastingActive) {
         if (isCastingActive) {
+            wasCastingActive = true
             exoPlayer.pause()
             latestOnPlayingChanged(false)
+        } else if (wasCastingActive) {
+            wasCastingActive = false
+            val tvPos = castManager?.state?.value?.positionMs ?: 0L
+            if (tvPos > 0L) {
+                exoPlayer.seekTo(tvPos)
+                positionMs = tvPos
+            }
         }
     }
 
@@ -550,8 +561,15 @@ fun PlayerScreen(
         var tick = 0
         while (true) {
             if (!isSeeking && !isCastingActive && readyForGeneration == session.preparedGeneration && session.preparedGeneration > 0) {
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val now = System.currentTimeMillis()
+                val realPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val inSeekGrace = (now - lastLocalSeekAtMs) < 900L && lastLocalSeekTargetMs >= 0L
+                val settled = !inSeekGrace || kotlin.math.abs(realPos - lastLocalSeekTargetMs) <= 2_500L
                 durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                if (settled) {
+                    positionMs = realPos
+                    if (inSeekGrace) lastLocalSeekTargetMs = -1L
+                }
                 if (durationMs > 0L) {
                     sliderPosition = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                 }
@@ -559,6 +577,13 @@ fun PlayerScreen(
             tick++
             if (tick % 12 == 0 && !isCastingActive && exoPlayer.isPlaying) persistNow()
             delay(PROGRESS_POLL_INTERVAL_MS)
+        }
+    }
+
+    LaunchedEffect(isSeeking, sliderPosition) {
+        if (isSeeking) {
+            delay(3_500L)
+            isSeeking = false
         }
     }
 
@@ -597,14 +622,25 @@ fun PlayerScreen(
     }
 
     fun seekBy(deltaMs: Long, label: String) {
-        val rawTarget = exoPlayer.currentPosition + deltaMs
+        val now = System.currentTimeMillis()
+        val basePos = if ((now - lastLocalSeekAtMs) < 900L && lastLocalSeekTargetMs >= 0L) {
+            lastLocalSeekTargetMs
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        }
+        val rawTarget = basePos + deltaMs
         val target = if (durationMs > 1_000L) {
             rawTarget.coerceIn(0L, durationMs - 1_000L)
         } else {
             rawTarget.coerceAtLeast(0L)
         }
+        lastLocalSeekTargetMs = target
+        lastLocalSeekAtMs = now
         exoPlayer.seekTo(target)
         positionMs = target
+        if (durationMs > 0L) {
+            sliderPosition = (target.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        }
         seekFeedback = label
     }
 
@@ -612,10 +648,10 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode) {
+            .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode, isCastingActive) {
                 detectTapGestures(
                     onTap = {
-                        if (isInPipMode) return@detectTapGestures
+                        if (isInPipMode || isCastingActive) return@detectTapGestures
                         when {
                             isScreenLocked -> showUnlockPill = !showUnlockPill
                             episodeDrawerOpen -> episodeDrawerOpen = false
@@ -623,7 +659,7 @@ fun PlayerScreen(
                         }
                     },
                     onDoubleTap = { offset ->
-                        if (!isInPipMode && !isScreenLocked && !episodeDrawerOpen) {
+                        if (!isInPipMode && !isCastingActive && !isScreenLocked && !episodeDrawerOpen) {
                             when {
                                 offset.x < size.width * DOUBLE_TAP_LEFT_FRACTION -> seekBy(-SEEK_DELTA_MS, "-10s")
                                 offset.x > size.width * DOUBLE_TAP_RIGHT_FRACTION -> seekBy(SEEK_DELTA_MS, "+10s")
@@ -632,10 +668,14 @@ fun PlayerScreen(
                     },
                 )
             }
-            .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode) {
+            .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode, isCastingActive) {
                 var activeZone = VerticalGestureZone.NONE
                 detectVerticalDragGestures(
                     onDragStart = { startOffset ->
+                        if (isCastingActive) {
+                            activeZone = VerticalGestureZone.NONE
+                            return@detectVerticalDragGestures
+                        }
                         val w = size.width.toFloat()
                         val h = size.height.toFloat()
                         val inSafeBand = startOffset.y in (h * GESTURE_SAFE_TOP_FRACTION)..(h * GESTURE_SAFE_BOTTOM_FRACTION)
@@ -851,6 +891,8 @@ fun PlayerScreen(
             onSliderFinished = {
                 if (durationMs > 1_000L) {
                     val target = (sliderPosition * durationMs).toLong().coerceIn(0L, durationMs - 1_000L)
+                    lastLocalSeekTargetMs = target
+                    lastLocalSeekAtMs = System.currentTimeMillis()
                     exoPlayer.seekTo(target)
                     positionMs = target
                 }
@@ -859,6 +901,11 @@ fun PlayerScreen(
         )
 
         if (isCastingActive && !isInPipMode) {
+            val activeCastSkipSegment = remember(castState.positionMs, session.skipSegments, session.dismissedSkipKinds) {
+                session.skipSegments.firstOrNull {
+                    it.kind !in session.dismissedSkipKinds && it.contains(castState.positionMs)
+                }
+            }
             ActiveCastRemoteOverlay(
                 animeTitle = request.anime.title,
                 episodeNumber = currentEpisode.number,
@@ -866,6 +913,8 @@ fun PlayerScreen(
                 castState = castState,
                 hasPreviousEpisode = session.currentIndex > 0,
                 hasNextEpisode = hasNextEpisode,
+                activeSkipSegment = activeCastSkipSegment,
+                seekFeedback = seekFeedback,
                 onBack = {
                     persistNow()
                     onClose()
@@ -876,10 +925,31 @@ fun PlayerScreen(
                 },
                 onTogglePlayPause = { castManager?.togglePlayPause() },
                 onSeekTo = { target -> castManager?.seekTo(target) },
-                onRewind10 = { castManager?.seekTo((castState.positionMs - SEEK_DELTA_MS).coerceAtLeast(0L)) },
+                onRewind10 = {
+                    val target = castManager?.seekBy(-SEEK_DELTA_MS)
+                    seekFeedback = if (target != null) "-10s • ${com.carloj005.awanime.data.model.formatTimeMs(target)}" else "-10s"
+                },
                 onForward10 = {
-                    val maxPos = if (castState.durationMs > 1_000L) castState.durationMs - 1_000L else Long.MAX_VALUE
-                    castManager?.seekTo((castState.positionMs + SEEK_DELTA_MS).coerceIn(0L, maxPos))
+                    val target = castManager?.seekBy(SEEK_DELTA_MS)
+                    seekFeedback = if (target != null) "+10s • ${com.carloj005.awanime.data.model.formatTimeMs(target)}" else "+10s"
+                },
+                onSkipSegment = { seg ->
+                    val tvDur = castState.durationMs.takeIf { it > 0L } ?: durationMs
+                    if (seg.kind == SkipKind.OUTRO && hasNextEpisode && tvDur > 0L && seg.endMs >= tvDur - 5_000L) {
+                        switchToEpisode(session.currentIndex + 1)
+                    } else {
+                        val target = if (tvDur > 1_000L) {
+                            seg.endMs.coerceIn(0L, tvDur - 1_000L)
+                        } else {
+                            seg.endMs.coerceAtLeast(0L)
+                        }
+                        castManager?.seekTo(target)
+                        seekFeedback = seg.kind.label
+                    }
+                },
+                onFallbackSkip85 = {
+                    val target = castManager?.seekBy(FALLBACK_OP_SKIP_MS)
+                    seekFeedback = if (target != null) "+85s • ${com.carloj005.awanime.data.model.formatTimeMs(target)}" else "+85s"
                 },
                 onPreviousEpisode = { switchToEpisode(session.currentIndex - 1) },
                 onNextEpisode = { switchToEpisode(session.currentIndex + 1) },

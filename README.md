@@ -4,6 +4,15 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.6 — Fix Skip & Timeline su AirPlay/Cast + Smart Skip TV
+- **Fix Seeking & Skip Rapidi AirPlay 2 (`AirPlayCastEngine.kt`, `CastManager.kt`, `LocalCastMediaServer.kt`)**:
+  - Sostituito il comando errato `setCurrentTime` con il comando AirPlay 2 RCS `type="seek"` (`kind="request"`, `messageID`, `item.uuid`, `CMTime` timescale `1000`), con fallback `/scrub` dotato di `CSeq`/header completi.
+  - Aggiunto `CastManager.seekBy()` atomico con debounce/coalescing (200ms) e finestra `seekHoldUntilMs` per accumulare skip rapidi (`-10s`/`+10s`/`+85s`) in un solo comando senza salti indietro né congestione del socket.
+  - Sincronizzazione periodica `playbackInfo` ogni 4s (e dopo ogni seek/play/pausa) per allineare posizione, durata e stato anche con il telecomando fisico Apple TV; fix falsi `ENDED` quando l'utente esce da AirPlay con il telecomando; reconnect automatico su socket stantio al cambio episodio.
+  - Cache `.m3u8` (TTL 60s) e `call.cancel()` immediato su segmenti abortiti durante seek rapidi in `LocalCastMediaServer`; fix timeout `readLoop` in `ChromecastCastEngine`.
+- **Miglioramenti UX Timeline (`CastOverlays.kt`, `PlayerScreen.kt`)**:
+  - Aggiunti pulsanti **Salta Intro / Outro** e **+85s** + badge anteprima minutaggio nel telecomando Cast; watchdog anti-blocco slider su gesture interrotte; accumulo skip rapidi e blocco gesture locali durante il casting.
+
 ## Novità v1.9.5 — Fix Root Cause `CFBinaryPList` HTTP 400 su Apple TV (`POST /command`)
 - **Fix trailer `bplist00` (`BinaryPlistCodec.kt`)**:
   - Calcolo di `offsetIntSize` su `offsetTableOffset` anziché `offsets.maxOrNull()`, rispettando l'invariante di Apple `CFBinaryPList.c:789` (`(1ULL << (8 * offsetIntSize)) > offsetTableOffset`). In precedenza l'envelope `{"params": {"data": innerBytes}}` di `POST /command` (`insertPlayQueueItem` / FCUP) aveva solo 5 oggetti (`maxOffset=26`) ma `offsetTableOffset >= 256`, causando `FAIL_FALSE` e `HTTP 400` a corpo vuoto su tvOS.

@@ -65,6 +65,7 @@ class LocalCastMediaServer(
 
     private val allowedUpstreamById = ConcurrentHashMap<Int, String>()
     private val upstreamIdByUrl = ConcurrentHashMap<String, Int>()
+    private val rewrittenM3u8Cache = ConcurrentHashMap<String, Pair<Long, ByteArray>>()
     private val nextUpstreamId = AtomicInteger(1)
 
     private val commandSeq = AtomicLong(0L)
@@ -113,6 +114,7 @@ class LocalCastMediaServer(
         activeMedia = media
         allowedUpstreamById.clear()
         upstreamIdByUrl.clear()
+        rewrittenM3u8Cache.clear()
         nextUpstreamId.set(1)
         pushWebCommand("reload", media.startPositionMs)
     }
@@ -216,6 +218,7 @@ class LocalCastMediaServer(
         workerPool = null
         allowedUpstreamById.clear()
         upstreamIdByUrl.clear()
+        rewrittenM3u8Cache.clear()
         activeMedia = null
         latestWebCommand = null
         onWebPlayerStatusReport = null
@@ -231,6 +234,7 @@ class LocalCastMediaServer(
 
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
+            sock.tcpNoDelay = true
             sock.soTimeout = 20_000
             val input = BufferedInputStream(sock.getInputStream())
             val output = sock.getOutputStream()
@@ -429,6 +433,19 @@ class LocalCastMediaServer(
             writeSimpleResponse(output, 403, "Forbidden", "text/plain", ByteArray(0))
             return
         }
+        val now = System.currentTimeMillis()
+        val cached = rewrittenM3u8Cache[playlistUrl]
+        if (cached != null && (now - cached.first) < 60_000L) {
+            writeSimpleResponse(
+                output = output,
+                code = 200,
+                reason = "OK",
+                contentType = "application/vnd.apple.mpegurl",
+                body = if (headOnly) ByteArray(0) else cached.second,
+                explicitLength = cached.second.size.toLong(),
+            )
+            return
+        }
         val ref = activeMedia?.referer?.ifBlank { "https://vixcloud.cc/" } ?: "https://vixcloud.cc/"
         val req = Request.Builder()
             .url(playlistUrl)
@@ -446,6 +463,7 @@ class LocalCastMediaServer(
                 val baseHttpUrl = resp.request.url
                 val rewritten = rewriteM3u8Playlist(rawText, baseHttpUrl.toString())
                 val bytes = rewritten.toByteArray(StandardCharsets.UTF_8)
+                rewrittenM3u8Cache[playlistUrl] = System.currentTimeMillis() to bytes
                 writeSimpleResponse(
                     output = output,
                     code = 200,
@@ -552,8 +570,9 @@ class LocalCastMediaServer(
             reqBuilder.head()
         }
 
+        val call = mediaHttpClient.newCall(reqBuilder.build())
         try {
-            mediaHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            call.execute().use { resp ->
                 val rawCt = resp.header("Content-Type")
                 val ct = when {
                     rawCt.isNullOrBlank() -> defaultContentType
@@ -587,7 +606,8 @@ class LocalCastMediaServer(
                 output.flush()
             }
         } catch (_: Exception) {
-            // Client TV likely closed socket on seek or stop — expected.
+            // Immediately abort upstream download when Apple TV/Smart TV drops the segment socket during rapid seeking
+            runCatching { call.cancel() }
         }
     }
 

@@ -612,4 +612,47 @@ class AirPlayV2CryptoAndProtocolTest {
         assertAppleCfBinaryPlistTrailerValid(bigEnvelope)
         assertEquals(4, bigEnvelope[bigEnvelope.size - 32 + 6].toInt() and 0xFF)
     }
+
+    @Test
+    fun `airplay 2 RCS seek and playbackInfo commands match hardware spec and extractTimeMs handles zero and CMTime`() {
+        val seekCmd = AirPlayCastTransport.buildSeekCommand(
+            itemUuid = "ITEM-UUID-SEEK-1",
+            positionMs = 185_500L,
+            messageId = 7,
+        )
+        val seekWire = AirPlayCastTransport.buildCommandEnvelope(seekCmd)
+        val decodedSeek = AirPlayCastTransport.decodeEventPayload(seekWire)!!
+        assertEquals("seek", decodedSeek["type"])
+        assertEquals("request", decodedSeek["kind"])
+        assertEquals(7L, (decodedSeek["messageID"] as Number).toLong())
+        @Suppress("UNCHECKED_CAST")
+        val seekItem = decodedSeek["item"] as Map<String, Any?>
+        assertEquals("ITEM-UUID-SEEK-1", seekItem["uuid"])
+        @Suppress("UNCHECKED_CAST")
+        val seekTime = decodedSeek["time"] as Map<String, Any?>
+        assertEquals(1L, (seekTime["flags"] as Number).toLong())
+        assertEquals(185_500L, (seekTime["value"] as Number).toLong())
+        assertEquals(0L, (seekTime["epoch"] as Number).toLong())
+        assertEquals(1000L, (seekTime["timescale"] as Number).toLong())
+
+        val infoCmd = AirPlayCastTransport.buildPlaybackInfoRequest(messageId = 12)
+        val infoWire = AirPlayCastTransport.buildCommandEnvelope(infoCmd)
+        val decodedInfo = AirPlayCastTransport.decodeEventPayload(infoWire)!!
+        assertEquals("playbackInfo", decodedInfo["type"])
+        assertEquals("request", decodedInfo["kind"])
+        assertEquals(12L, (decodedInfo["messageID"] as Number).toLong())
+
+        // Position 0.0 must be preserved when allowZero=true, while duration 0.0 is ignored when allowZero=false
+        val zeroPosMap = mapOf("position" to 0.0, "duration" to 0.0)
+        assertEquals(0L, AirPlayCastTransport.extractTimeMs(zeroPosMap, "position", allowZero = true))
+        assertNull(AirPlayCastTransport.extractTimeMs(zeroPosMap, "duration", allowZero = false))
+
+        // CMTime dict with timescale 1000 and timescale 1_000_000_000
+        val cmMap = mapOf(
+            "position" to mapOf("value" to 42_500L, "timescale" to 1000L),
+            "duration" to mapOf("value" to 1_440_000_000_000L, "timescale" to 1_000_000_000L),
+        )
+        assertEquals(42_500L, AirPlayCastTransport.extractTimeMs(cmMap, "position", allowZero = true))
+        assertEquals(1_440_000L, AirPlayCastTransport.extractTimeMs(cmMap, "duration", allowZero = false))
+    }
 }

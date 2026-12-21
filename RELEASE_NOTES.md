@@ -3,6 +3,16 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.6
+
+✨ Novità
+• Aggiunti i pulsanti Salta Sigla e +85s con anteprima del minutaggio direttamente nel telecomando TV durante la trasmissione.
+
+🛠️ Correzioni
+• Risolto il blocco degli avanzamenti e dei salti sulla barra del tempo durante AirPlay su Apple TV: ora anche più salti rapidi di fila rispondono subito e restano perfettamente sincronizzati con la TV.
+• Sincronizzazione automatica in tempo reale con Apple TV (anche quando usi il telecomando fisico della TV) e uscita pulita senza segnare l'episodio come terminato se interrompi la visione dalla TV.
+• Risolti i rallentamenti durante più salti rapidi sulla barra del tempo sia sul telefono che sulla TV e migliorata la stabilità della connessione su Chromecast.
+
 ## v1.9.5
 
 🛠️ Correzioni

@@ -405,6 +405,43 @@ internal class AirPlayCastTransport(
             )
         }
 
+        internal fun buildSeekCommand(
+            itemUuid: String,
+            positionMs: Long,
+            messageId: Int,
+        ): Map<String, Any> = linkedMapOf(
+            "type" to "seek",
+            "kind" to "request",
+            "messageID" to messageId,
+            "item" to linkedMapOf("uuid" to itemUuid),
+            "time" to linkedMapOf(
+                "flags" to 1,
+                "value" to positionMs.coerceAtLeast(0L),
+                "epoch" to 0,
+                "timescale" to 1000,
+            ),
+        )
+
+        internal fun buildPlaybackInfoRequest(messageId: Int): Map<String, Any> = linkedMapOf(
+            "type" to "playbackInfo",
+            "kind" to "request",
+            "messageID" to messageId,
+        )
+
+        internal fun extractTimeMs(map: Map<*, *>, key: String, allowZero: Boolean = false): Long? {
+            val raw = map[key] ?: return null
+            val ms = when (raw) {
+                is Number -> (raw.toDouble() * 1000.0).toLong()
+                is Map<*, *> -> {
+                    val value = (raw["value"] as? Number)?.toDouble() ?: return null
+                    val scale = (raw["timescale"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 1.0
+                    ((value / scale) * 1000.0).toLong()
+                }
+                else -> return null
+            }
+            return if (allowZero) ms.takeIf { it >= 0L } else ms.takeIf { it > 0L }
+        }
+
         internal fun decodeEventPayload(body: ByteArray): Map<String, Any?>? {
             if (!BinaryPlistCodec.isBinaryPlist(body)) return null
             val outer = runCatching { BinaryPlistCodec.decodeDict(body) }.getOrNull() ?: return null
@@ -450,6 +487,7 @@ internal class AirPlayCastTransport(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioMutex = Mutex()
     private val cseqCounter = AtomicInteger(0)
+    private val commandMessageId = AtomicInteger(1)
 
     private val playSessionId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
     private val playUuid = UUID.randomUUID().toString()
@@ -481,6 +519,10 @@ internal class AirPlayCastTransport(
     @Volatile
     private var trackedPositionMs = 0L
     @Volatile
+    private var lastReportedTvPositionMs = -1L
+    @Volatile
+    private var lastSeekRequestAtMs = 0L
+    @Volatile
     private var trackedState = CastPlaybackState.BUFFERING
     @Volatile
     private var videoEverStarted = false
@@ -497,6 +539,7 @@ internal class AirPlayCastTransport(
     private var feedbackJob: Job? = null
     private var pollJob: Job? = null
     private var positionTickerJob: Job? = null
+    private var postSeekSyncJob: Job? = null
     private var timingJob: Job? = null
 
     override suspend fun load(media: CastMediaRequest, server: LocalCastMediaServer): Result<Unit> =
@@ -506,6 +549,8 @@ internal class AirPlayCastTransport(
                 currentServer = server
                 lastKnownDurationMs = media.durationMs
                 trackedPositionMs = media.startPositionMs
+                lastReportedTvPositionMs = -1L
+                lastSeekRequestAtMs = 0L
 
                 if (device.airplayAcl == 1) {
                     throw IOException(
@@ -517,12 +562,16 @@ internal class AirPlayCastTransport(
 
                 // If we already have an established live session, load the new episode directly
                 if (controlConn != null && controlConn?.isClosed == false) {
-                    when {
-                        isAirPlay2Session && useCommandMode -> sendAirPlay2CommandPlay(media, server, replacingPrevious = true)
-                        isAirPlay2Session -> sendAirPlay2LegacyPlay(media, server)
-                        else -> sendAirPlay1Play(media, server)
-                    }
-                    return@runCatching
+                    val reusedOk = runCatching {
+                        when {
+                            isAirPlay2Session && useCommandMode -> sendAirPlay2CommandPlay(media, server, replacingPrevious = true)
+                            isAirPlay2Session -> sendAirPlay2LegacyPlay(media, server)
+                            else -> sendAirPlay1Play(media, server)
+                        }
+                    }.isSuccess
+                    if (reusedOk) return@runCatching
+                    // Stale connection (e.g. TV timed out between episodes): tear down and reconnect cleanly
+                    resetConnectionHandlesOnly()
                 }
 
                 val useV2 = detectAirPlay2()
@@ -533,6 +582,24 @@ internal class AirPlayCastTransport(
                 }
             }
         }
+
+    private fun resetConnectionHandlesOnly() {
+        pollJob?.cancel()
+        positionTickerJob?.cancel()
+        postSeekSyncJob?.cancel()
+        feedbackJob?.cancel()
+        eventJob?.cancel()
+        timingJob?.cancel()
+        runCatching { controlConn?.close() }
+        controlConn = null
+        runCatching { eventConn?.close() }
+        eventConn = null
+        runCatching { timingSocket?.close() }
+        timingSocket = null
+        cseqCounter.set(0)
+        isAirPlay2Session = false
+        useCommandMode = false
+    }
 
     /**
      * Completes an active Full HAP Pair-Setup (M3–M6) with the 4-digit code shown on Apple TV,
@@ -1421,8 +1488,11 @@ internal class AirPlayCastTransport(
         if (media.startPositionMs >= 3_000L) {
             val targetStartMs = media.startPositionMs
             scope.launch {
-                delay(1_800L)
-                if (!closed && trackedPositionMs < 2_000L && currentItemUuid == itemUuid) {
+                delay(1_600L)
+                if (closed || currentItemUuid != itemUuid) return@launch
+                requestPlaybackInfoBestEffort()
+                delay(600L)
+                if (!closed && currentItemUuid == itemUuid && lastReportedTvPositionMs in 0L..2_000L) {
                     seekTo(targetStartMs)
                 }
             }
@@ -1700,6 +1770,10 @@ internal class AirPlayCastTransport(
                 throw IOException("AirPlay rate HTTP ${resp.statusCode}")
             }
             trackedState = if (rate > 0.1) CastPlaybackState.PLAYING else CastPlaybackState.PAUSED
+            onStatusUpdate(trackedState, trackedPositionMs, lastKnownDurationMs, null)
+            if (isAirPlay2Session && useCommandMode) {
+                schedulePlaybackInfoSync(delayMs = 500L)
+            }
             Unit
         }
     }
@@ -1709,30 +1783,29 @@ internal class AirPlayCastTransport(
             val conn = controlConn ?: throw IOException("AirPlay non connesso.")
             val safeMs = positionMs.coerceAtLeast(0L)
             trackedPositionMs = safeMs
+            lastSeekRequestAtMs = System.currentTimeMillis()
             val sec = String.format(Locale.US, "%.3f", safeMs / 1000.0)
             val resp = ioMutex.withLock {
                 when {
                     isAirPlay2Session && useCommandMode -> {
-                        val cmdResp = sendCommandLocked(
-                            conn,
-                            linkedMapOf(
-                                "type" to "setCurrentTime",
-                                "time" to linkedMapOf(
-                                    "flags" to 1,
-                                    "value" to safeMs,
-                                    "epoch" to 0,
-                                    "timescale" to 1000,
-                                ),
-                                "item" to linkedMapOf("uuid" to currentItemUuid),
-                            ),
+                        val seekCmd = buildSeekCommand(
+                            itemUuid = currentItemUuid,
+                            positionMs = safeMs,
+                            messageId = commandMessageId.getAndIncrement(),
                         )
+                        val cmdResp = sendCommandLocked(conn, seekCmd)
                         if (cmdResp.statusCode in 200..299) cmdResp else {
+                            val cseq = cseqCounter.getAndIncrement()
                             conn.sendRequest(
                                 method = "POST",
                                 uri = "/scrub?position=$sec",
                                 protocol = "HTTP/1.1",
                                 headers = linkedMapOf(
                                     "User-Agent" to COMMAND_UA,
+                                    "CSeq" to cseq.toString(),
+                                    "DACP-ID" to dacpId,
+                                    "Active-Remote" to activeRemote.toString(),
+                                    "Client-Instance" to dacpId,
                                     "X-Apple-Session-ID" to setupSessionUuid,
                                     "X-Apple-ProtocolVersion" to "1",
                                     "X-Apple-StreamID" to rcsStreamIdStr,
@@ -1741,12 +1814,17 @@ internal class AirPlayCastTransport(
                         }
                     }
                     isAirPlay2Session -> {
+                        val cseq = cseqCounter.getAndIncrement()
                         conn.sendRequest(
                             method = "POST",
                             uri = "/scrub?position=$sec",
                             protocol = "HTTP/1.1",
                             headers = linkedMapOf(
                                 "User-Agent" to RTSP_UA,
+                                "CSeq" to cseq.toString(),
+                                "DACP-ID" to dacpId,
+                                "Active-Remote" to activeRemote.toString(),
+                                "Client-Instance" to dacpId,
                                 "X-Apple-Session-ID" to playSessionId,
                                 "X-Apple-ProtocolVersion" to "1",
                             ),
@@ -1767,7 +1845,10 @@ internal class AirPlayCastTransport(
                 }
             }
             if (resp.statusCode !in 200..299) {
-                throw IOException("AirPlay scrub HTTP ${resp.statusCode}")
+                throw IOException("AirPlay seek HTTP ${resp.statusCode}")
+            }
+            if (isAirPlay2Session && useCommandMode) {
+                schedulePlaybackInfoSync(delayMs = 750L)
             }
             Unit
         }
@@ -1779,6 +1860,7 @@ internal class AirPlayCastTransport(
         closed = true
         pollJob?.cancel()
         positionTickerJob?.cancel()
+        postSeekSyncJob?.cancel()
         feedbackJob?.cancel()
         eventJob?.cancel()
         timingJob?.cancel()
@@ -1880,42 +1962,134 @@ internal class AirPlayCastTransport(
             return
         }
 
+        // Response to our `type="seek"` command -> confirms exact landed position on Apple TV
+        if (type == "seek" && kind == "response") {
+            val landedMs = extractTimeMs(event, "position", allowZero = true)
+                ?: extractTimeMs(event, "time", allowZero = true)
+                ?: (event["params"] as? Map<*, *>)?.let {
+                    extractTimeMs(it, "position", allowZero = true)
+                        ?: extractTimeMs(it, "time", allowZero = true)
+                }
+            if (landedMs != null) {
+                lastReportedTvPositionMs = landedMs
+                trackedPositionMs = landedMs
+                lastSeekRequestAtMs = 0L
+                onStatusUpdate(trackedState, trackedPositionMs, lastKnownDurationMs, null)
+            }
+            return
+        }
+
+        // Response to our `type="playbackInfo"` request -> real-time position, duration, rate & state
+        if (type == "playbackInfo" && kind == "response") {
+            val info = (event["info"] as? Map<*, *>)
+                ?: (event["params"] as? Map<*, *>)
+                ?: event
+            applyPlaybackSnapshot(event = event, nested = info)
+            return
+        }
+
         if (type == "playbackState") {
             val params = event["params"] as? Map<*, *>
-            val stateName = (params?.get("playbackState") as? String ?: event["name"] as? String)
-                ?.lowercase(Locale.ROOT)
-
-            val durMs = extractTimeMs(event, "duration")
-                ?: params?.let { extractTimeMs(it, "duration") }
-                ?: lastKnownDurationMs
-            if (durMs > 0L) lastKnownDurationMs = durMs
-
-            val posMs = extractTimeMs(event, "position")
-                ?: extractTimeMs(event, "currentTime")
-                ?: params?.let { extractTimeMs(it, "position") ?: extractTimeMs(it, "currentTime") }
-                ?: trackedPositionMs
-            if (posMs > 0L) trackedPositionMs = posMs
-
-            val mappedState = when (stateName) {
-                "playing" -> {
-                    videoEverStarted = true
-                    CastPlaybackState.PLAYING
-                }
-                "paused" -> CastPlaybackState.PAUSED
-                "loading", "buffering" -> CastPlaybackState.BUFFERING
-                "stopped", "idle" -> if (videoEverStarted) CastPlaybackState.ENDED else CastPlaybackState.PAUSED
-                else -> trackedState
-            }
-            trackedState = mappedState
-            onStatusUpdate(mappedState, trackedPositionMs, lastKnownDurationMs, null)
+            applyPlaybackSnapshot(event = event, nested = params)
             return
         }
 
         if (type == "notification") {
             val notifName = event["name"]?.toString().orEmpty()
-            if (notifName.equals("itemPlayedToEnd", ignoreCase = true)) {
+            when {
+                notifName.equals("itemPlayedToEnd", ignoreCase = true) -> {
+                    trackedState = CastPlaybackState.ENDED
+                    onStatusUpdate(CastPlaybackState.ENDED, lastKnownDurationMs, lastKnownDurationMs, null)
+                }
+                notifName.equals("readyToPlay", ignoreCase = true) -> {
+                    schedulePlaybackInfoSync(delayMs = 250L)
+                }
+            }
+        }
+    }
+
+    private fun applyPlaybackSnapshot(event: Map<String, Any?>, nested: Map<*, *>?) {
+        val stateName = (nested?.get("playbackState") as? String
+            ?: event["name"] as? String
+            ?: event["playbackState"] as? String)
+            ?.lowercase(Locale.ROOT)
+        val reason = (event["reason"] as? String ?: nested?.get("reason") as? String)
+            ?.lowercase(Locale.ROOT)
+        val rate = (nested?.get("rate") as? Number)?.toDouble()
+            ?: (event["rate"] as? Number)?.toDouble()
+
+        val durMs = extractTimeMs(event, "duration", allowZero = false)
+            ?: nested?.let { extractTimeMs(it, "duration", allowZero = false) }
+            ?: lastKnownDurationMs
+        if (durMs > 0L) lastKnownDurationMs = durMs
+
+        val reportedPosMs = extractTimeMs(event, "position", allowZero = true)
+            ?: extractTimeMs(event, "currentTime", allowZero = true)
+            ?: nested?.let {
+                extractTimeMs(it, "position", allowZero = true)
+                    ?: extractTimeMs(it, "currentTime", allowZero = true)
+            }
+        if (reportedPosMs != null) {
+            lastReportedTvPositionMs = reportedPosMs
+            val inSeekGrace = (System.currentTimeMillis() - lastSeekRequestAtMs) < 1_800L
+            val closeToSeekTarget = kotlin.math.abs(reportedPosMs - trackedPositionMs) <= 3_500L
+            if (!inSeekGrace || closeToSeekTarget) {
+                trackedPositionMs = reportedPosMs
+                if (closeToSeekTarget) lastSeekRequestAtMs = 0L
+            }
+        }
+
+        if (stateName == "stopped" || stateName == "idle") {
+            val isNaturalEnd = reason == "ended" ||
+                (videoEverStarted && lastKnownDurationMs > 30_000L && trackedPositionMs >= lastKnownDurationMs - 20_000L)
+            if (isNaturalEnd) {
                 trackedState = CastPlaybackState.ENDED
                 onStatusUpdate(CastPlaybackState.ENDED, lastKnownDurationMs, lastKnownDurationMs, null)
+            } else if (videoEverStarted && !closed) {
+                // User pressed Back/Menu on Apple TV Siri Remote mid-episode: disconnect cleanly without marking finished
+                trackedState = CastPlaybackState.PAUSED
+                onDisconnected(null)
+            } else {
+                trackedState = CastPlaybackState.PAUSED
+                onStatusUpdate(trackedState, trackedPositionMs, lastKnownDurationMs, null)
+            }
+            return
+        }
+
+        val mappedState = when {
+            stateName == "playing" -> {
+                videoEverStarted = true
+                CastPlaybackState.PLAYING
+            }
+            stateName == "paused" -> CastPlaybackState.PAUSED
+            stateName == "loading" || stateName == "buffering" || stateName == "stalled" -> CastPlaybackState.BUFFERING
+            rate != null && rate > 0.1 -> {
+                videoEverStarted = true
+                CastPlaybackState.PLAYING
+            }
+            rate != null && rate <= 0.05 && videoEverStarted -> CastPlaybackState.PAUSED
+            else -> trackedState
+        }
+        trackedState = mappedState
+        onStatusUpdate(mappedState, trackedPositionMs, lastKnownDurationMs, null)
+    }
+
+    private fun schedulePlaybackInfoSync(delayMs: Long) {
+        postSeekSyncJob?.cancel()
+        postSeekSyncJob = scope.launch {
+            delay(delayMs)
+            if (!closed && isAirPlay2Session && useCommandMode) {
+                requestPlaybackInfoBestEffort()
+            }
+        }
+    }
+
+    private suspend fun requestPlaybackInfoBestEffort() {
+        val conn = controlConn ?: return
+        if (closed || conn.isClosed || !isAirPlay2Session || !useCommandMode) return
+        runCatching {
+            ioMutex.withLock {
+                sendCommandLocked(conn, buildPlaybackInfoRequest(commandMessageId.getAndIncrement()))
             }
         }
     }
@@ -1953,22 +2127,10 @@ internal class AirPlayCastTransport(
         }
     }
 
-    private fun extractTimeMs(map: Map<*, *>, key: String): Long? {
-        val raw = map[key] ?: return null
-        return when (raw) {
-            is Number -> (raw.toDouble() * 1000.0).toLong().takeIf { it > 0L }
-            is Map<*, *> -> {
-                val value = (raw["value"] as? Number)?.toDouble() ?: return null
-                val scale = (raw["timescale"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 1.0
-                ((value / scale) * 1000.0).toLong().takeIf { it >= 0L }
-            }
-            else -> null
-        }
-    }
-
     private fun startCommandPositionTicker() {
         positionTickerJob?.cancel()
         positionTickerJob = scope.launch {
+            var ticks = 0
             while (isActive && !closed) {
                 delay(1_000L)
                 val conn = controlConn ?: break
@@ -1976,6 +2138,7 @@ internal class AirPlayCastTransport(
                     if (!closed) onDisconnected("Connessione AirPlay con ${device.name} chiusa.")
                     break
                 }
+                ticks++
                 if (trackedState == CastPlaybackState.PLAYING) {
                     val maxDur = lastKnownDurationMs
                     trackedPositionMs = if (maxDur > 0L) {
@@ -1984,6 +2147,10 @@ internal class AirPlayCastTransport(
                         trackedPositionMs + 1_000L
                     }
                     onStatusUpdate(CastPlaybackState.PLAYING, trackedPositionMs, lastKnownDurationMs, null)
+                }
+                // Sync real TV position, duration, and play/pause state every 4s (also catches Siri Remote actions)
+                if (ticks == 2 || ticks % 4 == 0) {
+                    requestPlaybackInfoBestEffort()
                 }
             }
         }

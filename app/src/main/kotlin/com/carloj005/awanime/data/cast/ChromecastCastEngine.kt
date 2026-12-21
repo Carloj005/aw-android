@@ -203,7 +203,7 @@ internal class ChromecastCastTransport(
         }
         val sock = sslCtx.socketFactory.createSocket() as SSLSocket
         sock.connect(InetSocketAddress(host, port), 6_000)
-        sock.soTimeout = 15_000
+        sock.soTimeout = 30_000
         sock.startHandshake()
         return sock
     }
@@ -398,9 +398,16 @@ internal class ChromecastCastTransport(
     }
 
     private fun readLoop(input: DataInputStream) {
+        var consecutiveTimeouts = 0
         try {
             while (!closed) {
-                val len = input.readInt()
+                val len = try {
+                    input.readInt().also { consecutiveTimeouts = 0 }
+                } catch (_: java.net.SocketTimeoutException) {
+                    consecutiveTimeouts++
+                    if (consecutiveTimeouts >= 2) break
+                    continue
+                }
                 if (len <= 0 || len > 512 * 1024) break
                 val buf = ByteArray(len)
                 input.readFully(buf)

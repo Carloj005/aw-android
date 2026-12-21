@@ -44,11 +44,17 @@ class CastManager(
 
     private val discoveredById = ConcurrentHashMap<String, CastDevice>()
     private var discoveryJob: Job? = null
+    private var seekJob: Job? = null
     private var activeTransport: ActiveCastTransport? = null
     private var pendingPinTransport: AirPlayCastTransport? = null
     private var pendingPinMedia: CastMediaRequest? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private val nsdExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var seekHoldUntilMs: Long = 0L
+    @Volatile
+    private var seekTargetMs: Long = -1L
 
     private val nsdManager: NsdManager? by lazy {
         runCatching { appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
@@ -361,12 +367,43 @@ class CastManager(
         }
     }
 
-    fun seekTo(positionMs: Long) {
-        val safeMs = positionMs.coerceAtLeast(0L)
+    fun seekTo(positionMs: Long, debounceMs: Long = 0L) {
+        val dur = _state.value.durationMs
+        val maxPos = if (dur > 1_000L) dur - 1_000L else Long.MAX_VALUE
+        val safeMs = positionMs.coerceIn(0L, maxPos)
+        seekTargetMs = safeMs
+        seekHoldUntilMs = System.currentTimeMillis() + 2_400L + debounceMs
         _state.update { it.copy(positionMs = safeMs) }
-        scope.launch {
-            activeTransport?.seekTo(safeMs)
+
+        seekJob?.cancel()
+        seekJob = scope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val transport = activeTransport ?: return@launch
+            transport.seekTo(safeMs)
         }
+    }
+
+    /**
+     * Relative timeline skip (+/-10s, +85s) reading the atomic latest state so rapid consecutive
+     * taps accumulate cleanly and coalesce into a single transport seek without flooding the TV.
+     */
+    fun seekBy(deltaMs: Long): Long {
+        var computedTarget = 0L
+        _state.update { cur ->
+            val maxPos = if (cur.durationMs > 1_000L) cur.durationMs - 1_000L else Long.MAX_VALUE
+            computedTarget = (cur.positionMs + deltaMs).coerceIn(0L, maxPos)
+            cur.copy(positionMs = computedTarget)
+        }
+        seekTargetMs = computedTarget
+        seekHoldUntilMs = System.currentTimeMillis() + 2_600L
+
+        seekJob?.cancel()
+        seekJob = scope.launch {
+            delay(200L)
+            val transport = activeTransport ?: return@launch
+            transport.seekTo(computedTarget)
+        }
+        return computedTarget
     }
 
     fun setVolume(volume01: Float) {
@@ -399,6 +436,10 @@ class CastManager(
     }
 
     private suspend fun disconnectInternal(keepServerRunning: Boolean) {
+        seekJob?.cancel()
+        seekJob = null
+        seekHoldUntilMs = 0L
+        seekTargetMs = -1L
         val existing = activeTransport
         activeTransport = null
         if (existing != null) {
@@ -421,11 +462,23 @@ class CastManager(
         durationMs: Long,
         volume: Float?,
     ) {
+        val now = System.currentTimeMillis()
+        val inSeekHold = now < seekHoldUntilMs
+        val target = seekTargetMs
+        val nearTarget = target >= 0L && kotlin.math.abs(positionMs - target) <= 3_500L
+        if (inSeekHold && nearTarget) {
+            seekHoldUntilMs = 0L
+        }
+        val acceptPos = !inSeekHold || nearTarget || playbackState == CastPlaybackState.ENDED
         _state.update { cur ->
             if (cur.activeDevice == null) cur
             else cur.copy(
                 playbackState = playbackState,
-                positionMs = if (positionMs > 0L || playbackState == CastPlaybackState.ENDED) positionMs else cur.positionMs,
+                positionMs = if (acceptPos && (positionMs >= 0L || playbackState == CastPlaybackState.ENDED)) {
+                    positionMs
+                } else {
+                    cur.positionMs
+                },
                 durationMs = if (durationMs > 0L) durationMs else cur.durationMs,
                 volume = volume ?: cur.volume,
             )

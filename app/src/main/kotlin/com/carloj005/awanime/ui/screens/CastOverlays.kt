@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Pause
@@ -72,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,8 +95,10 @@ import com.carloj005.awanime.data.cast.CastDevice
 import com.carloj005.awanime.data.cast.CastPlaybackState
 import com.carloj005.awanime.data.cast.CastProtocol
 import com.carloj005.awanime.data.cast.CastSessionUiState
+import com.carloj005.awanime.data.model.SkipSegment
 import com.carloj005.awanime.data.model.formatTimeMs
 import com.carloj005.awanime.ui.components.BadgePill
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -387,12 +391,16 @@ fun ActiveCastRemoteOverlay(
     castState: CastSessionUiState,
     hasPreviousEpisode: Boolean,
     hasNextEpisode: Boolean,
+    activeSkipSegment: SkipSegment? = null,
+    seekFeedback: String? = null,
     onBack: () -> Unit,
     onOpenDevicePicker: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onRewind10: () -> Unit,
     onForward10: () -> Unit,
+    onSkipSegment: ((SkipSegment) -> Unit)? = null,
+    onFallbackSkip85: (() -> Unit)? = null,
     onPreviousEpisode: () -> Unit,
     onNextEpisode: () -> Unit,
     onVolumeChange: (Float) -> Unit,
@@ -401,8 +409,17 @@ fun ActiveCastRemoteOverlay(
 ) {
     val cs = MaterialTheme.colorScheme
     val device = castState.activeDevice ?: return
-    var isDraggingSlider by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var isDraggingSlider by remember(device.id, episodeNumber) { mutableStateOf(false) }
+    var dragFraction by remember(device.id, episodeNumber) { mutableFloatStateOf(0f) }
+
+    // Safety guard: if an Android gesture interrupts a Slider drag before onValueChangeFinished,
+    // unlock dragging automatically so the timeline never freezes.
+    LaunchedEffect(isDraggingSlider, dragFraction) {
+        if (isDraggingSlider) {
+            delay(3_000L)
+            isDraggingSlider = false
+        }
+    }
 
     val durMs = castState.durationMs.coerceAtLeast(0L)
     val posMs = castState.positionMs.coerceAtLeast(0L)
@@ -503,7 +520,20 @@ fun ActiveCastRemoteOverlay(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (castState.playbackState == CastPlaybackState.CONNECTING ||
+                if (!seekFeedback.isNullOrBlank()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.primaryContainer,
+                    ) {
+                        Text(
+                            text = seekFeedback,
+                            color = cs.onPrimaryContainer,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                        )
+                    }
+                } else if (castState.playbackState == CastPlaybackState.CONNECTING ||
                     castState.playbackState == CastPlaybackState.BUFFERING
                 ) {
                     Row(
@@ -574,8 +604,48 @@ fun ActiveCastRemoteOverlay(
                 }
             }
 
-            // Bottom timeline + optional TV volume slider
+            // Bottom timeline + Smart Skip / +85s + optional TV volume slider
             Column(modifier = Modifier.fillMaxWidth()) {
+                if (activeSkipSegment != null && onSkipSegment != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Button(
+                            onClick = { onSkipSegment(activeSkipSegment) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color(0xFF0E1018),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.FastForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(activeSkipSegment.kind.label, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                } else if (onFallbackSkip85 != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        FilledTonalButton(
+                            onClick = onFallbackSkip85,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Rounded.FastForward, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("+85s", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
