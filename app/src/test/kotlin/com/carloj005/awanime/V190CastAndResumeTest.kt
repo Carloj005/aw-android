@@ -261,6 +261,7 @@ class V190CastAndResumeTest {
             assertEquals(403, badResp.statusCode)
 
             // 3. HLS playlist rewriting converts upstream URLs into indexed internal relay tokens
+            // while preserving Apple TV AVPlayer-friendly extensions (.m3u8, .ts, .m4s, .mp4, .vtt)
             val rawM3u8 = """
                 #EXTM3U
                 #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
@@ -269,6 +270,23 @@ class V190CastAndResumeTest {
             val rewritten = server.rewriteM3u8Playlist(rawM3u8, "https://vixcloud.cc/playlist/804748")
             assertTrue(rewritten.contains("/seg.m3u8?i=1&p=1"))
             assertFalse(rewritten.contains("vixcloud.cc"))
+
+            val mediaM3u8 = """
+                #EXTM3U
+                #EXT-X-KEY:METHOD=AES-128,URI="https://vixcloud.cc/keys/ep1.key"
+                #EXT-X-MAP:URI="https://vixcloud.cc/seg/init.mp4"
+                #EXTINF:4.0,
+                https://vixcloud.cc/seg/chunk_000.ts?token=xyz
+                #EXTINF:4.0,
+                https://vixcloud.cc/seg/chunk_001.m4s?token=xyz
+            """.trimIndent()
+            val rewrittenMedia = server.rewriteM3u8Playlist(mediaM3u8, "https://vixcloud.cc/playlist/804748/1080p.m3u8")
+            assertTrue(rewrittenMedia.contains("""URI="/s/"""))
+            assertTrue(rewrittenMedia.contains("/seg.key?i="))
+            assertTrue(rewrittenMedia.contains("/seg.mp4?i="))
+            assertTrue(rewrittenMedia.contains("/seg.ts?i="))
+            assertTrue(rewrittenMedia.contains("/seg.m4s?i="))
+            assertFalse(rewrittenMedia.contains("vixcloud.cc"))
         } finally {
             server.stop()
         }

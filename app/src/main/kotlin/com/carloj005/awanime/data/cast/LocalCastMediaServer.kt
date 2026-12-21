@@ -275,7 +275,7 @@ class LocalCastMediaServer(
                         serveRewrittenM3u8(output, hlsUrl, headOnly = method == "HEAD")
                     }
                 }
-                path == "/s/$token/seg" || path == "/s/$token/seg.m3u8" -> {
+                path == "/s/$token/seg" || path.startsWith("/s/$token/seg.") -> {
                     val idx = parseQueryParam(query, "i")?.toIntOrNull()
                     val upstream = idx?.let { allowedUpstreamById[it] }
                     if (upstream == null) {
@@ -285,7 +285,22 @@ class LocalCastMediaServer(
                         if (isPl) {
                             serveRewrittenM3u8(output, upstream, headOnly = method == "HEAD")
                         } else {
-                            proxyUpstreamStream(output, upstream, reqHeaders["range"], headOnly = method == "HEAD")
+                            val inferredCt = when {
+                                path.endsWith(".ts", ignoreCase = true) -> "video/mp2t"
+                                path.endsWith(".m4s", ignoreCase = true) || path.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
+                                path.endsWith(".vtt", ignoreCase = true) -> "text/vtt; charset=utf-8"
+                                path.endsWith(".aac", ignoreCase = true) -> "audio/aac"
+                                else -> "video/mp2t"
+                            }
+                            proxyUpstreamStream(
+                                output = output,
+                                upstreamUrl = upstream,
+                                rangeHeader = reqHeaders["range"],
+                                headOnly = method == "HEAD",
+                                defaultContentType = inferredCt,
+                                overrideOctetStream = path.endsWith(".ts", ignoreCase = true) ||
+                                    path.endsWith(".vtt", ignoreCase = true),
+                            )
                         }
                     }
                 }
@@ -463,11 +478,17 @@ class LocalCastMediaServer(
                     nextIsVariantPlaylist = true
                 }
                 val replaced = uriAttrRegex.replace(line) { m ->
-                    val resolved = base.resolve(m.groupValues[1])?.toString()
+                    val rawUri = m.groupValues[1]
+                    val resolved = base.resolve(rawUri)?.toString()
                     if (resolved != null && UrlSecurityPolicy.isTrustedMediaUrl(resolved)) {
                         val id = registerUpstreamUrl(resolved)
                         val isPl = trimmed.startsWith("#EXT-X-MEDIA")
-                        """URI="/s/$token/${if (isPl) "seg.m3u8?i=$id&p=1" else "seg?i=$id"}""""
+                        if (isPl) {
+                            """URI="/s/$token/seg.m3u8?i=$id&p=1""""
+                        } else {
+                            val ext = safeMediaExtension(rawUri)
+                            """URI="/s/$token/seg$ext?i=$id""""
+                        }
                     } else {
                         m.value
                     }
@@ -478,7 +499,12 @@ class LocalCastMediaServer(
                 if (resolved != null && UrlSecurityPolicy.isTrustedMediaUrl(resolved)) {
                     val id = registerUpstreamUrl(resolved)
                     val isSubPlaylist = nextIsVariantPlaylist || trimmed.contains(".m3u8", ignoreCase = true)
-                    out.add("/s/$token/${if (isSubPlaylist) "seg.m3u8?i=$id&p=1" else "seg?i=$id"}")
+                    if (isSubPlaylist) {
+                        out.add("/s/$token/seg.m3u8?i=$id&p=1")
+                    } else {
+                        val ext = safeMediaExtension(trimmed)
+                        out.add("/s/$token/seg$ext?i=$id")
+                    }
                 } else {
                     out.add(line)
                 }
@@ -488,12 +514,26 @@ class LocalCastMediaServer(
         return out.joinToString("\n")
     }
 
+    private fun safeMediaExtension(rawUri: String): String {
+        val cleanPath = rawUri.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        return when {
+            cleanPath.endsWith(".ts") -> ".ts"
+            cleanPath.endsWith(".m4s") -> ".m4s"
+            cleanPath.endsWith(".mp4") -> ".mp4"
+            cleanPath.endsWith(".vtt") -> ".vtt"
+            cleanPath.endsWith(".aac") -> ".aac"
+            cleanPath.endsWith(".key") -> ".key"
+            else -> ""
+        }
+    }
+
     private fun proxyUpstreamStream(
         output: OutputStream,
         upstreamUrl: String,
         rangeHeader: String?,
         headOnly: Boolean,
         defaultContentType: String = "video/mp2t",
+        overrideOctetStream: Boolean = false,
     ) {
         if (!UrlSecurityPolicy.isTrustedMediaUrl(upstreamUrl)) {
             writeSimpleResponse(output, 403, "Forbidden", "text/plain", ByteArray(0))
@@ -514,7 +554,12 @@ class LocalCastMediaServer(
 
         try {
             mediaHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val ct = resp.header("Content-Type") ?: defaultContentType
+                val rawCt = resp.header("Content-Type")
+                val ct = when {
+                    rawCt.isNullOrBlank() -> defaultContentType
+                    overrideOctetStream && rawCt.contains("octet-stream", ignoreCase = true) -> defaultContentType
+                    else -> rawCt
+                }
                 val cl = resp.header("Content-Length")
                 val cr = resp.header("Content-Range")
                 val reason = if (resp.code == 206) "Partial Content" else "OK"

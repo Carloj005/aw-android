@@ -4,6 +4,12 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.5 — Fix Root Cause `CFBinaryPList` HTTP 400 su Apple TV (`POST /command`)
+- **Fix trailer `bplist00` (`BinaryPlistCodec.kt`)**:
+  - Calcolo di `offsetIntSize` su `offsetTableOffset` anziché `offsets.maxOrNull()`, rispettando l'invariante di Apple `CFBinaryPList.c:789` (`(1ULL << (8 * offsetIntSize)) > offsetTableOffset`). In precedenza l'envelope `{"params": {"data": innerBytes}}` di `POST /command` (`insertPlayQueueItem` / FCUP) aveva solo 5 oggetti (`maxOffset=26`) ma `offsetTableOffset >= 256`, causando `FAIL_FALSE` e `HTTP 400` a corpo vuoto su tvOS.
+- **Relay HLS compatibile con AppleCoreMedia (`LocalCastMediaServer.kt`)**:
+  - Conservate le estensioni sicure dei segmenti (`.ts`, `.m4s`, `.mp4`, `.vtt`, `.aac`, `.key`, `.m3u8`) nei percorsi riscritti del relay LAN e fallback `Content-Type` `video/mp2t` / `text/vtt` quando il CDN risponde `application/octet-stream`.
+
 ## Novità v1.9.4 — Fix `insertPlayQueueItem` HTTP 400 su Apple TV (tvOS 26.6+)
 - **Allineamento completo alle implementazioni tvOS 26/27 verificate su hardware (`AirPlayCastEngine.kt`, `BinaryPlistCodec.kt`, `LocalCastMediaServer.kt`)**:
   - Sostituito il payload `insertPlayQueueItem` ridondante (14 chiavi con `Start-Position` + `Start-Position-Seconds` in conflitto) con il dizionario pulito a 4 chiavi (`uuid`, `mediaType`, `Content-Location`, `Start-Position-Seconds`) più fallback automatici a 3 chiavi e `mediaType=streaming`.

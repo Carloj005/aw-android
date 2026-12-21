@@ -564,4 +564,52 @@ class AirPlayV2CryptoAndProtocolTest {
         assertEquals("http://192.168.1.10:45000/s/tok/master.m3u8", itemMap["Content-Location"])
         assertEquals(95.5, (itemMap["Start-Position-Seconds"] as Number).toDouble(), 0.001)
     }
+
+    @Test
+    fun `bplist00 trailer satisfies Apple CFBinaryPList offsetIntSize invariant for nested POST command envelopes`() {
+        fun assertAppleCfBinaryPlistTrailerValid(raw: ByteArray) {
+            assertTrue("Missing bplist00 magic", BinaryPlistCodec.isBinaryPlist(raw))
+            val trailerStart = raw.size - 32
+            val offsetIntSize = raw[trailerStart + 6].toInt() and 0xFF
+            val objectRefSize = raw[trailerStart + 7].toInt() and 0xFF
+            var numObjects = 0L
+            var topObject = 0L
+            var offsetTableOffset = 0L
+            for (i in 0 until 8) {
+                numObjects = (numObjects shl 8) or (raw[trailerStart + 8 + i].toLong() and 0xFFL)
+                topObject = (topObject shl 8) or (raw[trailerStart + 16 + i].toLong() and 0xFFL)
+                offsetTableOffset = (offsetTableOffset shl 8) or (raw[trailerStart + 24 + i].toLong() and 0xFFL)
+            }
+            assertEquals(raw.size.toLong(), offsetTableOffset + numObjects * offsetIntSize + 32L)
+            assertTrue("topObject out of range", topObject in 0 until numObjects)
+            assertTrue("CFBinaryPList.c:786 refSize too small", (1L shl (8 * objectRefSize)) > numObjects)
+            assertTrue(
+                "CFBinaryPList.c:789 offsetIntSize=$offsetIntSize too small for offsetTableOffset=$offsetTableOffset",
+                (1L shl (8 * offsetIntSize)) > offsetTableOffset,
+            )
+        }
+
+        // Exact AirPlay 2 insertPlayQueueItem envelope: outer dict has only 5 objects (maxOffset=26),
+        // while inner bplist pushes offsetTableOffset >= 256 -> offsetIntSize MUST be 2 (not 1!).
+        val cmd = linkedMapOf<String, Any>(
+            "type" to "insertPlayQueueItem",
+            "item" to linkedMapOf<String, Any>(
+                "uuid" to "11111111-2222-3333-4444-555555555555",
+                "mediaType" to "file",
+                "Content-Location" to "http://192.168.1.50:48321/s/abcdef123456/master.m3u8",
+                "Start-Position-Seconds" to 0.0,
+            ),
+        )
+        val outer = AirPlayCastTransport.buildCommandEnvelope(cmd)
+        assertAppleCfBinaryPlistTrailerValid(outer)
+        assertEquals(2, outer[outer.size - 32 + 6].toInt() and 0xFF)
+        assertEquals(338, outer.size) // Byte-for-byte length match with Python plistlib.dumps
+
+        // Large FCUP response (>65535 bytes) -> offsetIntSize MUST promote to 4 bytes
+        val bigEnvelope = AirPlayCastTransport.buildCommandEnvelope(
+            linkedMapOf("type" to "unhandledURL", "payload" to ByteArray(70_000) { 0x5A })
+        )
+        assertAppleCfBinaryPlistTrailerValid(bigEnvelope)
+        assertEquals(4, bigEnvelope[bigEnvelope.size - 32 + 6].toInt() and 0xFF)
+    }
 }

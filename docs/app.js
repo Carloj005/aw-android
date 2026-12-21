@@ -1,12 +1,12 @@
 (() => {
   const REPO = "Carloj005/aw-android";
   const FALLBACK_RELEASE = {
-    tag_name: "v1.9.4",
-    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.4/AW-Anime-v1.9.4.apk",
-    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.4/AW-Anime-v1.9.4.apk.sha256",
+    tag_name: "v1.9.5",
+    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.5/AW-Anime-v1.9.5.apk",
+    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.5/AW-Anime-v1.9.5.apk.sha256",
     size_mb: "4.7 MB",
     date: "Ultima release",
-    notes: "Risolto errore HTTP 400 all'avvio video su Apple TV (tvOS 26+): comando coda semplificato, sincronizzazione oraria NTP, relay HLS con estensione .m3u8 e gestione streamID senza segno.",
+    notes: "Risolto definitivamente l'errore HTTP 400 all'avvio video su Apple TV: corretta la codifica binaria dei comandi AirPlay e migliorata la compatibilità dei segmenti HLS sul relay locale.",
   };
 
   // 1. Theme toggle (Dark / Light Material You)

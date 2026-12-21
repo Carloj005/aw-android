@@ -3,6 +3,12 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.5
+
+🛠️ Correzioni
+• Risolto definitivamente l'errore HTTP 400 all'avvio del video su Apple TV: corretto un difetto nella codifica binaria dei comandi inviati alla TV che impediva la lettura della richiesta di riproduzione.
+• Migliorata la compatibilità dei flussi video trasmessi su Apple TV conservando correttamente il formato dei segmenti durante la riproduzione in rete locale.
+
 ## v1.9.4
 
 🛠️ Correzioni

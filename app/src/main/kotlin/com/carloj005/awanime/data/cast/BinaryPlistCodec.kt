@@ -43,10 +43,13 @@ internal object BinaryPlistCodec {
         writeObjectTree(root, body, offsets, cursor, refSize)
 
         val offsetTableOffset = body.size()
-        val maxOffset = offsets.maxOrNull() ?: 0
+        // Apple's CFBinaryPList.c validates `(1ULL << (8 * offsetIntSize)) > offsetTableOffset`
+        // (not just max individual object offset). A small outer dict wrapping a large Data
+        // payload (e.g. AirPlay 2 POST /command envelope) has maxOffset=26 while
+        // offsetTableOffset >= 256, so sizing from offsetTableOffset is mandatory.
         val offsetIntSize = when {
-            maxOffset < 256 -> 1
-            maxOffset < 65536 -> 2
+            offsetTableOffset < 256 -> 1
+            offsetTableOffset < 65536 -> 2
             else -> 4
         }
 

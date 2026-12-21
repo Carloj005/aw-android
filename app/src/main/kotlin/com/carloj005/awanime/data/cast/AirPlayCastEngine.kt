@@ -1413,7 +1413,8 @@ internal class AirPlayCastTransport(
             throw IOException("[AirPlay2/CMD-setRate] ${ex.message}", ex)
         }
         if (rateResp.statusCode !in 200..299) {
-            throw IOException("[AirPlay2/CMD-setRate] Apple TV ha risposto HTTP ${rateResp.statusCode}.")
+            val detail = describeErrorBody(rateResp.body)
+            throw IOException("[AirPlay2/CMD-setRate] HTTP ${rateResp.statusCode} (streamID=$rcsStreamIdStr$detail).")
         }
 
         // Ensure mid-episode resume works even on tvOS versions that ignore Start-Position-Seconds
