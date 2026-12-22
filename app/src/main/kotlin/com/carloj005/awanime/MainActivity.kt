@@ -443,6 +443,7 @@ private fun AwAnimeRoot(
     val userProfile by vm.userProfile.collectAsStateWithLifecycle()
     val isProfileLoaded by vm.isProfileLoaded.collectAsStateWithLifecycle()
     val cloudAccountState by vm.cloudAccountState.collectAsStateWithLifecycle()
+    val aniListSchedules by vm.aniListSchedules.collectAsStateWithLifecycle()
     val activePlayer by vm.activePlayer.collectAsStateWithLifecycle()
     val currentActivePlayer by rememberUpdatedState(activePlayer)
 
@@ -827,6 +828,8 @@ private fun AwAnimeRoot(
                         onSyncCloudNow = { vm.syncCloudNow() },
                         onOpenAccountSettings = { showSettings = true },
                         onClearCloudError = { vm.clearCloudError() },
+                        aniListSchedules = aniListSchedules,
+                        onPrefetchSchedules = { vm.prefetchLibraryAniListSchedules() },
                     )
                 }
 

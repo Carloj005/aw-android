@@ -57,8 +57,8 @@ android {
     applicationId = "com.carloj005.awanime"
     minSdk = 26
     targetSdk = 36
-    versionCode = 28
-    versionName = "1.9.6"
+    versionCode = 29
+    versionName = "1.9.7"
     buildConfigField("String", "GITHUB_REPO", "\"Carloj005/aw-android\"")
     buildConfigField("String", "BUG_REPORT_ENDPOINT", "\"https://aw-anime-reports.carloj005.workers.dev/report\"")
     buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$resolvedGoogleWebClientId\"")

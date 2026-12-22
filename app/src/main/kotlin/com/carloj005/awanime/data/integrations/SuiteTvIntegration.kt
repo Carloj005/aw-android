@@ -564,7 +564,7 @@ object SuiteTvIntegration {
         favorites: List<AnimeItem>,
         resolvedTargetsByKey: Map<String, ResolvedSuiteTvTarget>,
         userProfile: UserProfile? = null,
-        appVersion: String = "1.9.6",
+        appVersion: String = "1.9.7",
         appBuild: Int = 22,
     ): SuiteTvZipExportResult {
         val favoriteKeys = favorites.map { it.uniqueKey }.toSet()

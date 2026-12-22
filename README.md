@@ -4,6 +4,13 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.7 — Countdown AniList Prossimo Episodio / Nuove Stagioni & Fix `12/12` Completati
+- **Fix stagioni concluse bloccate in `In visione` (`Models.kt`, `HistoryRepository.kt`, `AppViewModel.kt`)**:
+  - `WatchHistoryEntry.isSeasonConcluded` chiude subito la stagione in `Completati` quando tutti gli episodi previsti (`totalEpisodes`, es. `12/12`) sono visti, anche se AnimeUnity mantiene momentaneamente `status = "In corso"`.
+  - `syncKnownEpisodeAvailability` e `syncAvailabilityFromFeeds` ora aggiornano anche `status` e `totalEpisodes` freschi (ripulendo eventuali `trackerStatus = WATCHING` residui).
+- **Countdown live AniList (`AniListScheduleClient.kt`, `DetailScreen.kt`, `HistoryScreen.kt`)**:
+  - Integrazione pubblica GraphQL (`https://graphql.anilist.co`, zero API key) con cache persistente TTL su `JsonFileStore` (`anilist_schedule_cache.json`, lookup `anilistId` con fallback `idMal`) per mostrare il countdown del prossimo episodio (`nextAiringEpisode`) e la data/stagione/giorni mancanti di eventuali sequel `ANIME` annunciati (`NOT_YET_RELEASED` / `RELEASING`).
+
 ## Novità v1.9.6 — Fix Skip & Timeline su AirPlay/Cast + Smart Skip TV
 - **Fix Seeking & Skip Rapidi AirPlay 2 (`AirPlayCastEngine.kt`, `CastManager.kt`, `LocalCastMediaServer.kt`)**:
   - Sostituito il comando errato `setCurrentTime` con il comando AirPlay 2 RCS `type="seek"` (`kind="request"`, `messageID`, `item.uuid`, `CMTime` timescale `1000`), con fallback `/scrub` dotato di `CSeq`/header completi.

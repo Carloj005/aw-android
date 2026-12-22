@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -81,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -115,6 +118,8 @@ import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.buildTrackerItems
 import com.carloj005.awanime.data.model.computeProfileExtendedStats
 import com.carloj005.awanime.data.model.computeTrackerStats
+import com.carloj005.awanime.data.network.AniListScheduleClient
+import com.carloj005.awanime.data.network.AniListScheduleInfo
 import com.carloj005.awanime.data.network.SearchUtils
 import com.carloj005.awanime.data.storage.TrackedNotificationsRepository
 import com.carloj005.awanime.data.sync.CloudAccountUiState
@@ -180,7 +185,12 @@ fun HistoryScreen(
     onSyncCloudNow: () -> Unit = {},
     onOpenAccountSettings: () -> Unit = {},
     onClearCloudError: () -> Unit = {},
+    aniListSchedules: Map<Int, AniListScheduleInfo> = emptyMap(),
+    onPrefetchSchedules: () -> Unit = {},
 ) {
+    LaunchedEffect(Unit) {
+        onPrefetchSchedules()
+    }
     val cs = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val trimmedQuery = searchQuery.trim()
@@ -708,6 +718,7 @@ fun HistoryScreen(
                                 TrackerAnimeCard(
                                     item = single,
                                     showStatusPill = selectedStatus == null,
+                                    aniListSchedule = AniListScheduleClient.lookup(aniListSchedules, single.anime),
                                     isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
                                         prefs = notifPrefs,
                                         uniqueKey = single.uniqueKey,
@@ -734,6 +745,7 @@ fun HistoryScreen(
                                     favoriteKeys = favoriteKeys,
                                     watchingKeys = watchingKeys,
                                     notifPrefs = notifPrefs,
+                                    aniListSchedules = aniListSchedules,
                                     onToggleExpand = {
                                         expandedFranchises = if (isExpanded) {
                                             expandedFranchises - group.franchiseKey
@@ -773,6 +785,7 @@ fun HistoryScreen(
                             TrackerAnimeCard(
                                 item = item,
                                 showStatusPill = false,
+                                aniListSchedule = AniListScheduleClient.lookup(aniListSchedules, item.anime),
                                 isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
                                     prefs = notifPrefs,
                                     uniqueKey = item.uniqueKey,
@@ -804,6 +817,7 @@ fun HistoryScreen(
                                 TrackerAnimeCard(
                                     item = item,
                                     showStatusPill = false,
+                                    aniListSchedule = AniListScheduleClient.lookup(aniListSchedules, item.anime),
                                     isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
                                         prefs = notifPrefs,
                                         uniqueKey = item.uniqueKey,
@@ -830,6 +844,7 @@ fun HistoryScreen(
                             TrackerAnimeCard(
                                 item = item,
                                 showStatusPill = selectedStatus == null,
+                                aniListSchedule = AniListScheduleClient.lookup(aniListSchedules, item.anime),
                                 isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
                                     prefs = notifPrefs,
                                     uniqueKey = item.uniqueKey,
@@ -939,6 +954,7 @@ private fun FranchiseTrackerCard(
     favoriteKeys: Set<String>,
     watchingKeys: Set<String>,
     notifPrefs: TrackedNotificationPrefs,
+    aniListSchedules: Map<Int, AniListScheduleInfo>,
     onToggleExpand: () -> Unit,
     onResume: (WatchHistoryEntry) -> Unit,
     onOpenDetail: (AnimeItem) -> Unit,
@@ -1028,6 +1044,7 @@ private fun FranchiseTrackerCard(
                         TrackerAnimeCard(
                             item = seasonItem,
                             showStatusPill = showStatusPill,
+                            aniListSchedule = AniListScheduleClient.lookup(aniListSchedules, seasonItem.anime),
                             isNotificationEnabled = TrackedNotificationsRepository.isEnabledForAnime(
                                 prefs = notifPrefs,
                                 uniqueKey = seasonItem.uniqueKey,
@@ -1055,6 +1072,7 @@ private fun TrackerAnimeCard(
     onOpenDetail: () -> Unit,
     onIncrementEpisode: () -> Unit,
     onEditTracker: () -> Unit,
+    aniListSchedule: AniListScheduleInfo? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val entry = item.entry
@@ -1174,6 +1192,43 @@ private fun TrackerAnimeCard(
                         },
                         trackColor = cs.surfaceContainerHigh,
                     )
+                }
+
+                val scheduleBadge: Pair<Boolean, String>? = remember(aniListSchedule, item.status) {
+                    if (aniListSchedule == null) return@remember null
+                    val nextAir = aniListSchedule.nextAiring
+                    if (nextAir != null && item.status == TrackerStatus.WATCHING) {
+                        val txt = AniListScheduleClient.compactNextEpisodeBadge(nextAir)
+                        if (txt != null) return@remember (true to txt)
+                    }
+                    val seq = aniListSchedule.upcomingSequel
+                    if (seq != null) {
+                        return@remember (false to AniListScheduleClient.compactSequelBadge(seq))
+                    }
+                    null
+                }
+                if (scheduleBadge != null) {
+                    val (isNextEp, label) = scheduleBadge
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isNextEp) Icons.Rounded.Schedule else Icons.Rounded.Event,
+                            contentDescription = null,
+                            tint = if (isNextEp) cs.primary else cs.tertiary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = label,
+                            color = if (isNextEp) cs.primary else cs.tertiary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 if (entry.personalNote.isNotBlank()) {

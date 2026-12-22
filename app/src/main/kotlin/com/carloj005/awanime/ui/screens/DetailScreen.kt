@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
@@ -96,6 +98,7 @@ import com.carloj005.awanime.data.model.TrackerStatus
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.formatTimeMs
 import com.carloj005.awanime.data.model.resolveResumeTarget
+import com.carloj005.awanime.data.network.AniListScheduleClient
 import com.carloj005.awanime.ui.DetailUiState
 import com.carloj005.awanime.ui.components.BadgePill
 import com.carloj005.awanime.ui.components.ErrorRetryBox
@@ -535,6 +538,122 @@ fun DetailScreen(
                                 contentDescription = "Apri prossima stagione",
                                 tint = cs.onPrimaryContainer,
                             )
+                        }
+                    }
+                }
+            }
+
+            // Countdown prossimo episodio / nuova stagione annunciata via AniList (come TV Time / Suite TV)
+            state.aniListSchedule?.let { schedule ->
+                val nextAiring = schedule.nextAiring
+                val nextCountdown = nextAiring?.let { AniListScheduleClient.formatNextEpisodeCountdown(it) }
+                if (nextAiring != null && nextCountdown != null) {
+                    item(key = "anilist_next_ep") {
+                        val whenLabel = AniListScheduleClient.formatNextEpisodeDateTime(nextAiring)
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = cs.secondaryContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = cs.onSecondaryContainer,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Prossimo episodio: $nextCountdown",
+                                        color = cs.onSecondaryContainer,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "$whenLabel • fonte AniList",
+                                        color = cs.onSecondaryContainer.copy(alpha = 0.8f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val sequel = schedule.upcomingSequel
+                val alreadyShownOnAnimeUnity = sequel != null &&
+                    state.nextSeason != null &&
+                    historyEntry?.isCaughtUp == true &&
+                    state.nextSeason.anilistId == sequel.anilistId
+                if (sequel != null && !alreadyShownOnAnimeUnity) {
+                    item(key = "anilist_upcoming_sequel") {
+                        val releaseText = AniListScheduleClient.formatSequelReleaseLabel(sequel)
+                        val isMovie = sequel.format.equals("MOVIE", ignoreCase = true)
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = cs.tertiaryContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, "https://anilist.co/anime/${sequel.anilistId}".toUri())
+                                        )
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Event,
+                                    contentDescription = null,
+                                    tint = cs.onTertiaryContainer,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isMovie) "Film sequel annunciato" else "Nuova stagione annunciata",
+                                        color = cs.onTertiaryContainer.copy(alpha = 0.85f),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = sequel.title,
+                                        color = cs.onTertiaryContainer,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "$releaseText • AniList",
+                                        color = cs.onTertiaryContainer.copy(alpha = 0.85f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "Apri su AniList",
+                                    tint = cs.onTertiaryContainer.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }

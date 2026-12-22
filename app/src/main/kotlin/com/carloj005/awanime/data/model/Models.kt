@@ -308,9 +308,10 @@ data class WatchHistoryEntry(
         get() {
             if (anime.animeStatus == AnimeStatus.COMPLETED) return true
             if (anime.type.equals("Movie", ignoreCase = true)) return true
-            if (anime.animeStatus == AnimeStatus.ONGOING) return false
             val total = anime.totalEpisodes?.takeIf { it > 0 } ?: return false
             val curEpInt = currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull() ?: 0
+            // Even if AnimeUnity still reports status="In corso" right after the season finale airs,
+            // completing the full planned episode count (e.g. 12/12) concludes the season cleanly.
             return completedEpisodesCount >= total || (completed && curEpInt >= total)
         }
 

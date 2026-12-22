@@ -106,6 +106,21 @@ class TrackerV150Test {
         assertTrue(tougenItem.entry.isWaitingForNewEpisode)
         assertFalse(tougenItem.entry.shouldShowInContinueWatching)
 
+        // Finishing the final planned episode (12/12) moves to COMPLETED even while status is still "In corso"
+        val tougenFinaleEntry = WatchHistoryEntry(
+            anime = ongoingCaughtUp.copy(releasedEpisodes = 12),
+            currentEpisodeNum = "12",
+            currentVideoId = "v12",
+            completed = true,
+            isAtLatestEpisode = true,
+            episodesProgress = (1..12).associate { n ->
+                n.toString() to EpisodeProgress(n.toString(), "v$n", completed = true, updatedAt = 1_000L)
+            },
+        )
+        assertTrue(tougenFinaleEntry.isSeasonConcluded)
+        assertEquals(TrackerStatus.COMPLETED, tougenFinaleEntry.effectiveTrackerStatus)
+        assertFalse(tougenFinaleEntry.isWaitingForNewEpisode)
+
         // Concluded season finished -> COMPLETED + favorite preserved
         val csmItem = items["20_sub"]!!
         assertEquals(TrackerStatus.COMPLETED, csmItem.status)

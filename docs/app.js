@@ -1,12 +1,12 @@
 (() => {
   const REPO = "Carloj005/aw-android";
   const FALLBACK_RELEASE = {
-    tag_name: "v1.9.6",
-    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.6/AW-Anime-v1.9.6.apk",
-    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.6/AW-Anime-v1.9.6.apk.sha256",
+    tag_name: "v1.9.7",
+    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.7/AW-Anime-v1.9.7.apk",
+    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.7/AW-Anime-v1.9.7.apk.sha256",
     size_mb: "4.7 MB",
     date: "Ultima release",
-    notes: "Risolto blocco skip e barra del tempo su AirPlay/Apple TV (comando seek nativo, accumulo skip rapidi, sync playbackInfo e cache HLS) + aggiunti Salta Sigla e +85s sul telecomando TV.",
+    notes: "Countdown live AniList per prossimo episodio e nuove stagioni annunciate (in scheda e Libreria) + fix stagioni 12/12 completate che restavano in In visione.",
   };
 
   // 1. Theme toggle (Dark / Light Material You)

@@ -49,6 +49,8 @@ import com.carloj005.awanime.data.model.UpdateInfo
 import com.carloj005.awanime.data.model.UserProfile
 import com.carloj005.awanime.data.model.WatchHistoryEntry
 import com.carloj005.awanime.data.model.resolveResumeTarget
+import com.carloj005.awanime.data.network.AniListScheduleClient
+import com.carloj005.awanime.data.network.AniListScheduleInfo
 import com.carloj005.awanime.data.network.AnimeUnityClient
 import com.carloj005.awanime.data.network.NetworkMonitor
 import com.carloj005.awanime.data.network.OfflineException
@@ -139,6 +141,7 @@ data class DetailUiState(
     val episodes: List<EpisodeItem> = emptyList(),
     val relatedAnimes: List<AnimeItem> = emptyList(),
     val nextSeason: AnimeItem? = null,
+    val aniListSchedule: AniListScheduleInfo? = null,
     val isLoading: Boolean = false,
     val error: String? = null,
 )
@@ -187,6 +190,7 @@ class AppViewModel(
     private val updater: AppUpdater,
     private val cacheDir: File,
     private val savedStateHandle: SavedStateHandle,
+    private val aniListScheduleClient: AniListScheduleClient? = null,
 ) : ViewModel() {
 
     companion object {
@@ -225,6 +229,7 @@ class AppViewModel(
                     updater = container.appUpdater,
                     cacheDir = container.cacheDir,
                     savedStateHandle = createSavedStateHandle(),
+                    aniListScheduleClient = container.aniListScheduleClient,
                 )
             }
         }
@@ -238,6 +243,8 @@ class AppViewModel(
     val userProfile: StateFlow<UserProfile> = profileRepo.profile
     val isProfileLoaded: StateFlow<Boolean> = profileRepo.isLoaded
     val cloudAccountState: StateFlow<CloudAccountUiState> = cloudSyncManager.state
+    val aniListSchedules: StateFlow<Map<Int, AniListScheduleInfo>> =
+        aniListScheduleClient?.schedules ?: MutableStateFlow(emptyMap())
 
     val shareBaseUrl: String get() = client.baseUrl
 
@@ -249,6 +256,9 @@ class AppViewModel(
     private var searchDebounceJob: Job? = null
     private var genresJob: Job? = null
     private var detailJob: Job? = null
+    private var detailScheduleJob: Job? = null
+    private var libraryScheduleJob: Job? = null
+    private var lastLibrarySchedulePrefetchMs: Long = 0L
     private var randomJob: Job? = null
     private var playbackLaunchJob: Job? = null
     private var updateJob: Job? = null
@@ -1177,6 +1187,8 @@ class AppViewModel(
                     lastEpisodeNum = eps.lastOrNull()?.number,
                     authoritative = true,
                     hasEpisodeZero = eps.any { it.number.trim() == "0" },
+                    freshStatus = fullAnime.status,
+                    freshTotalEpisodes = fullAnime.totalEpisodes,
                 )
                 val nextSeason = SequelTracker.findNextSeason(fullAnime, related)
 
@@ -1195,14 +1207,19 @@ class AppViewModel(
                     }
                 }
 
+                val cachedSchedule = aniListScheduleClient?.let {
+                    AniListScheduleClient.lookup(aniListSchedules.value, fullAnime)
+                }
                 _detailState.value = DetailUiState(
                     anime = fullAnime,
                     episodes = eps,
                     relatedAnimes = related,
                     nextSeason = nextSeason,
+                    aniListSchedule = cachedSchedule,
                     isLoading = false,
                     error = null,
                 )
+                fetchDetailAniListSchedule(fullAnime, eps)
             }.onFailure { err ->
                 val offlineEps = findCompletedOfflineEpisodes(anime.id, anime.isDub)
                 if (offlineEps.isNotEmpty()) {
@@ -1251,10 +1268,85 @@ class AppViewModel(
 
     fun closeDetail() {
         detailJob?.cancel()
+        detailScheduleJob?.cancel()
         savedStateHandle.remove<String>(KEY_SAVED_DETAIL_ID)
         savedStateHandle.remove<String>(KEY_SAVED_DETAIL_TITLE)
         savedStateHandle.remove<Boolean>(KEY_SAVED_DETAIL_DUB)
         _detailState.value = DetailUiState()
+    }
+
+    private fun fetchDetailAniListSchedule(anime: AnimeItem, loadedEpisodes: List<EpisodeItem>) {
+        val scheduleClient = aniListScheduleClient ?: return
+        if (anime.anilistId <= 0 && anime.malId <= 0) return
+        if (!networkMonitor.isOnline()) return
+
+        detailScheduleJob?.cancel()
+        detailScheduleJob = viewModelScope.launch {
+            val info = runCatchingCancellable {
+                scheduleClient.fetchSingleSchedule(anime)
+            }.getOrNull() ?: return@launch
+
+            if (_detailState.value.anime?.uniqueKey == anime.uniqueKey) {
+                _detailState.update { it.copy(aniListSchedule = info) }
+            }
+
+            // If AnimeUnity still says "In corso" after a season concluded on AniList, sync finished status.
+            val freshStatus = scheduleClient.buildStatusFromAniList(info)
+            if (info.status == "FINISHED" &&
+                freshStatus != null &&
+                anime.animeStatus == AnimeStatus.ONGOING &&
+                loadedEpisodes.isNotEmpty()
+            ) {
+                val alEps = info.episodes
+                val lastEpInt = loadedEpisodes.lastOrNull()?.number?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull()
+                if (alEps == null || (lastEpInt != null && lastEpInt >= alEps)) {
+                    historyRepo.syncKnownEpisodeAvailability(
+                        uniqueKey = anime.uniqueKey,
+                        availableEpisodes = loadedEpisodes.size,
+                        lastEpisodeNum = loadedEpisodes.lastOrNull()?.number,
+                        authoritative = true,
+                        hasEpisodeZero = loadedEpisodes.any { it.number.trim() == "0" },
+                        freshStatus = freshStatus,
+                        freshTotalEpisodes = alEps ?: anime.totalEpisodes,
+                    )
+                }
+            }
+        }
+    }
+
+    fun prefetchLibraryAniListSchedules() {
+        val scheduleClient = aniListScheduleClient ?: return
+        if (!networkMonitor.isOnline()) return
+        val now = System.currentTimeMillis()
+        if (now - lastLibrarySchedulePrefetchMs < 10L * 60_000L) return
+        if (libraryScheduleJob?.isActive == true) return
+        lastLibrarySchedulePrefetchMs = now
+
+        libraryScheduleJob = viewModelScope.launch {
+            val hist = historyRepo.awaitLoaded()
+            val favs = favoritesRepo.awaitLoaded()
+            val prioritized = buildList {
+                // 1) Ongoing / watching / waiting-for-episode shows first
+                hist.filter { it.effectiveTrackerStatus == TrackerStatus.WATCHING }
+                    .sortedByDescending { it.continueWatchingSortKey }
+                    .forEach { add(it.anime) }
+                // 2) Recent completed shows (to detect announced sequels & countdowns)
+                hist.filter { it.effectiveTrackerStatus == TrackerStatus.COMPLETED }
+                    .sortedByDescending { maxOf(it.updatedAt, it.statusUpdatedAt) }
+                    .forEach { add(it.anime) }
+                // 3) Plan-to-watch / favorites
+                favs.forEach { add(it) }
+                hist.filter {
+                    it.effectiveTrackerStatus == TrackerStatus.PLAN_TO_WATCH ||
+                        it.effectiveTrackerStatus == TrackerStatus.ON_HOLD
+                }.forEach { add(it.anime) }
+            }.distinctBy { it.uniqueKey }
+            if (prioritized.isNotEmpty()) {
+                runCatchingCancellable {
+                    scheduleClient.prefetchSchedules(prioritized, maxLookups = 80)
+                }
+            }
+        }
     }
 
     fun toggleFavorite(anime: AnimeItem) {

@@ -92,7 +92,11 @@ class HistoryRepository(
             val mergedAnime = mergeRichAnimeMetadata(anime, existing?.anime)
             val prevStatus = existing?.trackerStatus
             val promotedStatus = when (prevStatus) {
-                TrackerStatus.PLAN_TO_WATCH, TrackerStatus.ON_HOLD, TrackerStatus.DROPPED -> null
+                TrackerStatus.PLAN_TO_WATCH,
+                TrackerStatus.ON_HOLD,
+                TrackerStatus.DROPPED,
+                TrackerStatus.WATCHING,
+                -> null
                 else -> prevStatus
             }
             val nextStatusUpdatedAt = if (promotedStatus != prevStatus) now else (existing?.statusUpdatedAt ?: 0L)
@@ -132,9 +136,11 @@ class HistoryRepository(
         lastEpisodeNum: String? = null,
         authoritative: Boolean = false,
         hasEpisodeZero: Boolean = false,
+        freshStatus: String? = null,
+        freshTotalEpisodes: Int? = null,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        if (availableEpisodes <= 0 && lastEpisodeNum.isNullOrBlank()) return
+        if (availableEpisodes <= 0 && lastEpisodeNum.isNullOrBlank() && freshStatus.isNullOrBlank() && freshTotalEpisodes == null) return
         val existing = getEntry(uniqueKey) ?: return
 
         val curEpInt = existing.currentEpisodeNum.trim().split(".", "-").firstOrNull()?.toIntOrNull()
@@ -150,10 +156,10 @@ class HistoryRepository(
         val poisonedWithPlannedTotal = existing.anime.totalEpisodes != null &&
             existing.anime.releasedEpisodes == existing.anime.totalEpisodes &&
             observedLatestNum in 1 until existing.anime.releasedEpisodes
-        val effectiveKnown = if (authoritative || poisonedWithPlannedTotal) {
-            observedLatestNum
-        } else {
-            maxOf(observedLatestNum, existing.anime.releasedEpisodes)
+        val effectiveKnown = when {
+            observedLatestNum <= 0 -> existing.anime.releasedEpisodes
+            authoritative || poisonedWithPlannedTotal -> observedLatestNum
+            else -> maxOf(observedLatestNum, existing.anime.releasedEpisodes)
         }
 
         val isExactLastMatch = !lastEpisodeNum.isNullOrBlank() &&
@@ -184,17 +190,32 @@ class HistoryRepository(
             existing.episodesProgress["0"]?.completed != true &&
             existing.episodesProgress["1"]?.completed == true
 
-        val nextTrackerStatus = if (
+        val parsedFreshStatus = AnimeStatus.fromRaw(freshStatus)
+        val nextAnimeStatus = when {
+            parsedFreshStatus == AnimeStatus.UNKNOWN -> existing.anime.status
+            existing.anime.animeStatus == AnimeStatus.COMPLETED && parsedFreshStatus == AnimeStatus.ONGOING && !hasNewerEpisode ->
+                existing.anime.status
+            else -> parsedFreshStatus.label
+        }
+        val nextTotalEpisodes = freshTotalEpisodes?.takeIf { it > 0 } ?: existing.anime.totalEpisodes
+
+        val updatedAnimePreview = existing.anime.copy(
+            releasedEpisodes = effectiveKnown,
+            status = nextAnimeStatus,
+            totalEpisodes = nextTotalEpisodes,
+        )
+        val nextTrackerStatus = when {
             hasNewerEpisode &&
-            existing.trackerStatus == TrackerStatus.COMPLETED &&
-            existing.anime.animeStatus != AnimeStatus.COMPLETED
-        ) {
-            TrackerStatus.WATCHING
-        } else {
-            existing.trackerStatus
+                existing.trackerStatus == TrackerStatus.COMPLETED &&
+                updatedAnimePreview.animeStatus != AnimeStatus.COMPLETED -> null
+            existing.trackerStatus == TrackerStatus.WATCHING &&
+                existing.copy(anime = updatedAnimePreview, isAtLatestEpisode = nextAtLatest).let { it.isCaughtUp && it.isSeasonConcluded } -> null
+            else -> existing.trackerStatus
         }
 
         if (effectiveKnown == existing.anime.releasedEpisodes &&
+            nextAnimeStatus == existing.anime.status &&
+            nextTotalEpisodes == existing.anime.totalEpisodes &&
             nextAtLatest == existing.isAtLatestEpisode &&
             nextNewEpisodeDetectedAt == existing.newEpisodeDetectedAt &&
             nextTrackerStatus == existing.trackerStatus &&
@@ -226,7 +247,11 @@ class HistoryRepository(
                         entry.episodesProgress
                     }
                     entry.copy(
-                        anime = entry.anime.copy(releasedEpisodes = effectiveKnown),
+                        anime = entry.anime.copy(
+                            releasedEpisodes = effectiveKnown,
+                            status = nextAnimeStatus,
+                            totalEpisodes = nextTotalEpisodes,
+                        ),
                         isAtLatestEpisode = nextAtLatest,
                         newEpisodeDetectedAt = nextNewEpisodeDetectedAt,
                         episodesProgress = updatedEps,
@@ -247,30 +272,61 @@ class HistoryRepository(
         calendarDays: List<CalendarDayGroup> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
     ): Set<String> {
-        data class ObservedCount(val available: Int, val latestNum: String?)
+        data class ObservedCount(
+            val available: Int,
+            val latestNum: String?,
+            val status: String?,
+            val totalEpisodes: Int?,
+        )
 
         val maxByKey = LinkedHashMap<String, ObservedCount>()
-        fun record(key: String, available: Int, epLabel: String?) {
+        fun record(
+            key: String,
+            available: Int,
+            epLabel: String?,
+            status: String? = null,
+            totalEpisodes: Int? = null,
+        ) {
             val epInt = epLabel?.trim()?.split(".", "-")?.firstOrNull()?.toIntOrNull() ?: 0
             val count = maxOf(available, epInt)
-            if (count <= 0) return
+            val validStatus = status?.takeIf { AnimeStatus.fromRaw(it) != AnimeStatus.UNKNOWN }
+            val validTotal = totalEpisodes?.takeIf { it > 0 }
+            if (count <= 0 && validStatus == null && validTotal == null) return
             val prev = maxByKey[key]
+            val mergedStatus = when {
+                validStatus != null && AnimeStatus.fromRaw(validStatus) == AnimeStatus.COMPLETED -> validStatus
+                prev?.status != null -> prev.status
+                else -> validStatus
+            }
+            val mergedTotal = validTotal ?: prev?.totalEpisodes
             if (prev == null || count > prev.available || (count == prev.available && prev.latestNum.isNullOrBlank() && !epLabel.isNullOrBlank())) {
                 maxByKey[key] = ObservedCount(
-                    available = count,
-                    latestNum = if (epInt >= count) epLabel else prev?.takeIf { it.available == count }?.latestNum,
+                    available = maxOf(count, prev?.available ?: 0),
+                    latestNum = if (epInt >= count && !epLabel.isNullOrBlank()) epLabel else prev?.takeIf { it.available == count }?.latestNum,
+                    status = mergedStatus,
+                    totalEpisodes = mergedTotal,
                 )
+            } else if (mergedStatus != prev.status || mergedTotal != prev.totalEpisodes) {
+                maxByKey[key] = prev.copy(status = mergedStatus, totalEpisodes = mergedTotal)
             }
         }
 
         fun recordAnime(anime: AnimeItem, explicitEpLabel: String? = null) {
             if (anime.id.isBlank()) return
-            record(anime.uniqueKey, anime.releasedEpisodes, explicitEpLabel ?: anime.latestEpisodeNum)
+            record(
+                key = anime.uniqueKey,
+                available = anime.releasedEpisodes,
+                epLabel = explicitEpLabel ?: anime.latestEpisodeNum,
+                status = anime.status,
+                totalEpisodes = anime.totalEpisodes,
+            )
             if (anime.subReleasedEpisodes > 0) {
                 record(
                     key = "${anime.id}_sub",
                     available = anime.subReleasedEpisodes,
                     epLabel = if (!anime.isDub) (explicitEpLabel ?: anime.latestEpisodeNum) else null,
+                    status = if (!anime.isDub) anime.status else null,
+                    totalEpisodes = anime.totalEpisodes,
                 )
             }
             if (anime.dubReleasedEpisodes > 0) {
@@ -278,6 +334,8 @@ class HistoryRepository(
                     key = "${anime.id}_ita",
                     available = anime.dubReleasedEpisodes,
                     epLabel = if (anime.isDub) (explicitEpLabel ?: anime.latestEpisodeNum) else null,
+                    status = if (anime.isDub) anime.status else null,
+                    totalEpisodes = anime.totalEpisodes,
                 )
             }
         }
@@ -297,6 +355,8 @@ class HistoryRepository(
                 availableEpisodes = obs.available,
                 lastEpisodeNum = obs.latestNum,
                 authoritative = false,
+                freshStatus = obs.status,
+                freshTotalEpisodes = obs.totalEpisodes,
                 nowMs = nowMs,
             )
         }
@@ -499,8 +559,8 @@ class HistoryRepository(
             )
             val prevStatus = existing?.trackerStatus
             val nextStatus = when {
-                watched && (prevStatus == TrackerStatus.PLAN_TO_WATCH || prevStatus == TrackerStatus.ON_HOLD || prevStatus == TrackerStatus.DROPPED) -> null
-                !watched && prevStatus == TrackerStatus.COMPLETED -> TrackerStatus.WATCHING
+                watched && (prevStatus == TrackerStatus.PLAN_TO_WATCH || prevStatus == TrackerStatus.ON_HOLD || prevStatus == TrackerStatus.DROPPED || prevStatus == TrackerStatus.WATCHING) -> null
+                !watched && prevStatus == TrackerStatus.COMPLETED -> null
                 !watched && mergedEps.isEmpty() && prevStatus == null -> TrackerStatus.PLAN_TO_WATCH
                 else -> prevStatus
             }
@@ -572,7 +632,11 @@ class HistoryRepository(
             )
             val prevStatus = existing?.trackerStatus
             val nextStatus = when (prevStatus) {
-                TrackerStatus.PLAN_TO_WATCH, TrackerStatus.ON_HOLD, TrackerStatus.DROPPED -> null
+                TrackerStatus.PLAN_TO_WATCH,
+                TrackerStatus.ON_HOLD,
+                TrackerStatus.DROPPED,
+                TrackerStatus.WATCHING,
+                -> null
                 else -> prevStatus
             }
             val updated = WatchHistoryEntry(
@@ -668,7 +732,11 @@ class HistoryRepository(
                 (mergedAnime.type.equals("Movie", ignoreCase = true) && nextEpInt >= 1)
             val prevStatus = existing?.trackerStatus
             val nextStatus = when (prevStatus) {
-                TrackerStatus.PLAN_TO_WATCH, TrackerStatus.ON_HOLD, TrackerStatus.DROPPED -> null
+                TrackerStatus.PLAN_TO_WATCH,
+                TrackerStatus.ON_HOLD,
+                TrackerStatus.DROPPED,
+                TrackerStatus.WATCHING,
+                -> null
                 else -> prevStatus
             }
             val updated = WatchHistoryEntry(

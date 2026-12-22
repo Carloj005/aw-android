@@ -31,6 +31,15 @@
 }
 -keepclassmembers enum com.carloj005.awanime.data.sync.** { *; }
 
+# Keep kotlinx.serialization generated serializers & companions for AniList schedule cache DTOs
+-keep,includedescriptorclasses class com.carloj005.awanime.data.network.AniList*$$serializer { *; }
+-keepclassmembers class com.carloj005.awanime.data.network.AniList* {
+    *** Companion;
+}
+-keepclasseswithmembers class com.carloj005.awanime.data.network.AniList* {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
 # Firebase ComponentRegistrar reflective constructors (R8 Full Mode in AGP 9)
 -keep class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();

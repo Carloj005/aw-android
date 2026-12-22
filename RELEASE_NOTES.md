@@ -3,6 +3,14 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.7
+
+✨ Novità
+• Countdown live di uscita per il prossimo episodio e per le nuove stagioni o film sequel annunciati (fonte AniList, senza account), visibili sia nella scheda dell'anime che direttamente nella Libreria.
+
+🛠️ Correzioni
+• Risolto il problema delle stagioni completate al massimo degli episodi (come 12/12) che restavano bloccate in "In visione" anziché passare subito in "Completati". Quando uscirà la nuova stagione, verrà spostata automaticamente nei tuoi Da vedere.
+
 ## v1.9.6
 
 ✨ Novità
