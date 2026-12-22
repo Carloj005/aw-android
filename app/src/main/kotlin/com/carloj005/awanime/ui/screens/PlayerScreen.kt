@@ -648,78 +648,81 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode, isCastingActive) {
-                detectTapGestures(
-                    onTap = {
-                        if (isInPipMode || isCastingActive) return@detectTapGestures
-                        when {
-                            isScreenLocked -> showUnlockPill = !showUnlockPill
-                            episodeDrawerOpen -> episodeDrawerOpen = false
-                            else -> controlsVisible = !controlsVisible
+            .then(
+                if (!isCastingActive) {
+                    Modifier
+                        .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (isInPipMode) return@detectTapGestures
+                                    when {
+                                        isScreenLocked -> showUnlockPill = !showUnlockPill
+                                        episodeDrawerOpen -> episodeDrawerOpen = false
+                                        else -> controlsVisible = !controlsVisible
+                                    }
+                                },
+                                onDoubleTap = { offset ->
+                                    if (!isInPipMode && !isScreenLocked && !episodeDrawerOpen) {
+                                        when {
+                                            offset.x < size.width * DOUBLE_TAP_LEFT_FRACTION -> seekBy(-SEEK_DELTA_MS, "-10s")
+                                            offset.x > size.width * DOUBLE_TAP_RIGHT_FRACTION -> seekBy(SEEK_DELTA_MS, "+10s")
+                                        }
+                                    }
+                                },
+                            )
                         }
-                    },
-                    onDoubleTap = { offset ->
-                        if (!isInPipMode && !isCastingActive && !isScreenLocked && !episodeDrawerOpen) {
-                            when {
-                                offset.x < size.width * DOUBLE_TAP_LEFT_FRACTION -> seekBy(-SEEK_DELTA_MS, "-10s")
-                                offset.x > size.width * DOUBLE_TAP_RIGHT_FRACTION -> seekBy(SEEK_DELTA_MS, "+10s")
-                            }
+                        .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode) {
+                            var activeZone = VerticalGestureZone.NONE
+                            detectVerticalDragGestures(
+                                onDragStart = { startOffset ->
+                                    val w = size.width.toFloat()
+                                    val h = size.height.toFloat()
+                                    val inSafeBand = startOffset.y in (h * GESTURE_SAFE_TOP_FRACTION)..(h * GESTURE_SAFE_BOTTOM_FRACTION)
+                                    activeZone = when {
+                                        !inSafeBand -> VerticalGestureZone.NONE
+                                        startOffset.x in (w * BRIGHTNESS_MIN_X_FRACTION)..(w * BRIGHTNESS_MAX_X_FRACTION) ->
+                                            VerticalGestureZone.BRIGHTNESS
+                                        startOffset.x in (w * VOLUME_MIN_X_FRACTION)..(w * VOLUME_MAX_X_FRACTION) -> {
+                                            volumeFraction = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume.toFloat()
+                                            VerticalGestureZone.VOLUME
+                                        }
+                                        else -> VerticalGestureZone.NONE
+                                    }
+                                },
+                                onDragEnd = {
+                                    activeZone = VerticalGestureZone.NONE
+                                    activeGestureHud = null
+                                },
+                                onDragCancel = {
+                                    activeZone = VerticalGestureZone.NONE
+                                    activeGestureHud = null
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (isInPipMode || isScreenLocked || episodeDrawerOpen || activeZone == VerticalGestureZone.NONE) {
+                                        return@detectVerticalDragGestures
+                                    }
+                                    val delta = -dragAmount / (size.height * 0.65f)
+                                    if (activeZone == VerticalGestureZone.BRIGHTNESS) {
+                                        brightnessLevel = (brightnessLevel + delta).coerceIn(0.02f, 1.0f)
+                                        activity?.window?.let { win ->
+                                            val attrs = win.attributes
+                                            attrs.screenBrightness = brightnessLevel
+                                            win.attributes = attrs
+                                        }
+                                        activeGestureHud = true to brightnessLevel
+                                    } else if (activeZone == VerticalGestureZone.VOLUME) {
+                                        volumeFraction = (volumeFraction + delta).coerceIn(0f, 1f)
+                                        val targetVol = (volumeFraction * maxVolume).toInt().coerceIn(0, maxVolume)
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                        activeGestureHud = false to volumeFraction
+                                    }
+                                },
+                            )
                         }
-                    },
-                )
-            }
-            .pointerInput(isScreenLocked, episodeDrawerOpen, isInPipMode, isCastingActive) {
-                var activeZone = VerticalGestureZone.NONE
-                detectVerticalDragGestures(
-                    onDragStart = { startOffset ->
-                        if (isCastingActive) {
-                            activeZone = VerticalGestureZone.NONE
-                            return@detectVerticalDragGestures
-                        }
-                        val w = size.width.toFloat()
-                        val h = size.height.toFloat()
-                        val inSafeBand = startOffset.y in (h * GESTURE_SAFE_TOP_FRACTION)..(h * GESTURE_SAFE_BOTTOM_FRACTION)
-                        activeZone = when {
-                            !inSafeBand -> VerticalGestureZone.NONE
-                            startOffset.x in (w * BRIGHTNESS_MIN_X_FRACTION)..(w * BRIGHTNESS_MAX_X_FRACTION) ->
-                                VerticalGestureZone.BRIGHTNESS
-                            startOffset.x in (w * VOLUME_MIN_X_FRACTION)..(w * VOLUME_MAX_X_FRACTION) -> {
-                                volumeFraction = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume.toFloat()
-                                VerticalGestureZone.VOLUME
-                            }
-                            else -> VerticalGestureZone.NONE
-                        }
-                    },
-                    onDragEnd = {
-                        activeZone = VerticalGestureZone.NONE
-                        activeGestureHud = null
-                    },
-                    onDragCancel = {
-                        activeZone = VerticalGestureZone.NONE
-                        activeGestureHud = null
-                    },
-                    onVerticalDrag = { _, dragAmount ->
-                        if (isInPipMode || isScreenLocked || episodeDrawerOpen || activeZone == VerticalGestureZone.NONE) {
-                            return@detectVerticalDragGestures
-                        }
-                        val delta = -dragAmount / (size.height * 0.65f)
-                        if (activeZone == VerticalGestureZone.BRIGHTNESS) {
-                            brightnessLevel = (brightnessLevel + delta).coerceIn(0.02f, 1.0f)
-                            activity?.window?.let { win ->
-                                val attrs = win.attributes
-                                attrs.screenBrightness = brightnessLevel
-                                win.attributes = attrs
-                            }
-                            activeGestureHud = true to brightnessLevel
-                        } else if (activeZone == VerticalGestureZone.VOLUME) {
-                            volumeFraction = (volumeFraction + delta).coerceIn(0f, 1f)
-                            val targetVol = (volumeFraction * maxVolume).toInt().coerceIn(0, maxVolume)
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                            activeGestureHud = false to volumeFraction
-                        }
-                    },
-                )
-            },
+                } else {
+                    Modifier
+                }
+            ),
     ) {
         AndroidView(
             factory = { ctx ->

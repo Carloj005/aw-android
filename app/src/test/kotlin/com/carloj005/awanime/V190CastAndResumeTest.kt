@@ -1,11 +1,16 @@
 package com.carloj005.awanime
 
 import com.carloj005.awanime.data.cast.AirPlayCastTransport
+import com.carloj005.awanime.data.cast.CastDevice
 import com.carloj005.awanime.data.cast.CastMediaRequest
+import com.carloj005.awanime.data.cast.CastPlaybackState
 import com.carloj005.awanime.data.cast.CastProtocol
 import com.carloj005.awanime.data.cast.CastV2Message
 import com.carloj005.awanime.data.cast.CastV2MessageCodec
+import com.carloj005.awanime.data.cast.DlnaCastTransport
 import com.carloj005.awanime.data.cast.DlnaDiscovery
+import com.carloj005.awanime.data.cast.DlnaSoapExecutor
+import com.carloj005.awanime.data.cast.LanHttpResponse
 import com.carloj005.awanime.data.cast.LanNetworkUtils
 import com.carloj005.awanime.data.cast.LocalCastMediaServer
 import com.carloj005.awanime.data.model.AnimeItem
@@ -287,15 +292,203 @@ class V190CastAndResumeTest {
             assertTrue(rewrittenMedia.contains("/seg.ts?i="))
             assertTrue(rewrittenMedia.contains("/seg.m4s?i="))
             assertFalse(rewrittenMedia.contains("vixcloud.cc"))
+
+            // 4. HEAD request on offline MP4 returns 200 OK with exact Content-Length and DLNA headers
+            val headResp = rawLoopbackRequest(server.port, "HEAD", mp4Path)
+            assertEquals(200, headResp.statusCode)
+            assertEquals("36", headResp.headers["content-length"])
+            assertEquals("bytes", headResp.headers["accept-ranges"])
+            assertEquals("Streaming", headResp.headers["transfermode.dlna.org"])
+            assertEquals("", headResp.body)
+            assertEquals(36L, server.probeActiveMp4SizeBytes())
+            assertEquals(314_572_800L, server.parseTotalLengthFromContentRange("bytes 0-0/314572800"))
         } finally {
             server.stop()
         }
     }
 
+    @Test
+    fun `vestel telefunken dlna duration 388h millisecond bug and seek fallbacks are handled cleanly`() = runTest {
+        // Real screenshot bug from Telefunken TE48282S25T2K (Vestel):
+        // 23:17 episode (1_397_000 ms) reported as TrackDuration 388:03:20 (1_397_000 seconds = 1000x inflated!)
+        val inflatedMs = DlnaDiscovery.parseDlnaTimeMs("388:03:20")
+        assertEquals(1_397_000_000L, inflatedMs)
+        assertEquals(1_397_000L, DlnaDiscovery.sanitizeDlnaDurationMs(inflatedMs, knownDurationMs = 1_397_000L))
+        assertEquals(1_397_000L, DlnaDiscovery.sanitizeDlnaDurationMs(inflatedMs, knownDurationMs = 0L))
+
+        // Vestel variant stuffing milliseconds into seconds slot: 00:00:1397000
+        assertEquals(1_397_000L, DlnaDiscovery.parseDlnaTimeMs("00:00:1397000"))
+        assertEquals(1_397_000L, DlnaDiscovery.parseDlnaTimeMs("1397000"))
+        assertEquals(0L, DlnaDiscovery.parseDlnaTimeMs("NOT_IMPLEMENTED"))
+
+        // RelTime 1000x inflation guard & normal position preservation
+        assertEquals(21_000L, DlnaDiscovery.sanitizeDlnaPositionMs(21_000L, effectiveDurationMs = 1_397_000L))
+        assertEquals(21_000L, DlnaDiscovery.sanitizeDlnaPositionMs(21_000_000L, effectiveDurationMs = 1_397_000L))
+
+        // Relative controlURL resolution against base location / URLBase
+        val vestelXml = """
+            <?xml version="1.0"?>
+            <root xmlns="urn:schemas-upnp-org:device-1-0">
+              <device>
+                <friendlyName>TELEFUNKEN TV</friendlyName>
+                <manufacturer>Vestel</manufacturer>
+                <modelName>TE48282S25T2K</modelName>
+                <UDN>uuid:vestel-te48282</UDN>
+                <serviceList>
+                  <service>
+                    <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+                    <controlURL>AVTransport/control</controlURL>
+                  </service>
+                  <service>
+                    <serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType>
+                    <controlURL>RenderingControl/control</controlURL>
+                  </service>
+                </serviceList>
+              </device>
+            </root>
+        """.trimIndent()
+        val dev = DlnaDiscovery.parseDeviceXml(
+            xml = vestelXml,
+            host = "192.168.1.77",
+            port = 2870,
+            baseLocationUrl = "http://192.168.1.77:2870/upnp/dmr.xml",
+        )!!
+        assertEquals("/upnp/AVTransport/control", dev.controlUrl)
+        assertEquals("/upnp/RenderingControl/control", dev.renderingControlUrl)
+
+        // DIDL-Lite carries duration and size attributes to unlock Seek/Pause on strict Smart TVs
+        val didl = DlnaDiscovery.buildDidlLiteMetadata(
+            title = "Dragon Ball Super: Beerus",
+            subtitle = "Episodio 2",
+            posterUrl = null,
+            mediaUrl = "http://192.168.1.10:40000/s/tok/video.mp4",
+            mimeType = "video/mp4",
+            durationMs = 1_397_000L,
+            sizeBytes = 250_000_000L,
+        )
+        assertTrue(didl.contains("""duration="00:23:17""""))
+        assertTrue(didl.contains("""size="250000000""""))
+        assertTrue(didl.contains("<upnp:class>object.item.videoItem</upnp:class>"))
+
+        // Simulate a Vestel TV that:
+        // 1) Reports TrackDuration="388:03:20" and RelTime="00:00:21"
+        // 2) Rejects REL_TIME HH:MM:SS with UPnP 710, but accepts H:MM:SS (single-digit hour)
+        // 3) Returns HTTP 500 on Pause even though GetTransportInfo transitions to PAUSED_PLAYBACK
+        val seenActions = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val concurrentInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+        var tvPaused = false
+
+        val mockExecutor = DlnaSoapExecutor { _, _, _, headers, body, _ ->
+            val cur = concurrentInFlight.incrementAndGet()
+            maxConcurrent.accumulateAndGet(cur, ::maxOf)
+            try {
+                val actionHeader = headers["SOAPACTION"] ?: headers["SOAPAction"].orEmpty()
+                val action = actionHeader.substringAfter('#').trim('"')
+                val bodyStr = body.toString(StandardCharsets.UTF_8)
+                seenActions.add(action)
+                when (action) {
+                    "Stop", "SetAVTransportURI", "Play" -> {
+                        if (action == "Play") tvPaused = false
+                        LanHttpResponse(200, emptyMap(), "<ok/>")
+                    }
+                    "GetTransportInfo" -> {
+                        val st = if (tvPaused) "PAUSED_PLAYBACK" else "PLAYING"
+                        LanHttpResponse(200, emptyMap(), "<CurrentTransportState>$st</CurrentTransportState>")
+                    }
+                    "GetPositionInfo" -> {
+                        LanHttpResponse(
+                            200,
+                            emptyMap(),
+                            "<TrackDuration>388:03:20</TrackDuration><RelTime>00:00:21</RelTime>",
+                        )
+                    }
+                    "GetVolume" -> {
+                        LanHttpResponse(200, emptyMap(), "<CurrentVolume>45</CurrentVolume>")
+                    }
+                    "Pause" -> {
+                        tvPaused = true
+                        LanHttpResponse(
+                            500,
+                            emptyMap(),
+                            "<UPnPError><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError>",
+                        )
+                    }
+                    "Seek" -> {
+                        // Reject 2-digit hour "00:00:31", accept 1-digit hour "0:00:31"
+                        if (bodyStr.contains("<Target>0:00:31</Target>") || bodyStr.contains("<Target>0:00:41</Target>")) {
+                            LanHttpResponse(200, emptyMap(), "<ok/>")
+                        } else {
+                            LanHttpResponse(
+                                500,
+                                emptyMap(),
+                                "<UPnPError><errorCode>710</errorCode><errorDescription>Seek mode not supported</errorDescription></UPnPError>",
+                            )
+                        }
+                    }
+                    else -> LanHttpResponse(200, emptyMap(), "<ok/>")
+                }
+            } finally {
+                concurrentInFlight.decrementAndGet()
+            }
+        }
+
+        val updates = java.util.Collections.synchronizedList(mutableListOf<Triple<CastPlaybackState, Long, Long>>())
+        val clients = HttpClients()
+        val server = LocalCastMediaServer(mediaHttpClient = clients.mediaClient, bindAddressOverride = "127.0.0.1")
+        val mp4 = File(tempFolder.newFolder("vestel_mp4"), "ep2.mp4").apply {
+            writeBytes(ByteArray(1024) { 1 })
+        }
+        val transport = DlnaCastTransport(
+            device = dev,
+            onStatusUpdate = { st, pos, dur, _ -> updates.add(Triple(st, pos, dur)) },
+            onDisconnected = {},
+            soapExecutor = mockExecutor,
+            pollIntervalMs = 80L,
+        )
+        try {
+            val loadRes = transport.load(
+                CastMediaRequest(
+                    title = "Dragon Ball Super: Beerus",
+                    subtitle = "Episodio 2",
+                    localFilePath = mp4.absolutePath,
+                    durationMs = 1_397_000L,
+                ),
+                server,
+            )
+            assertTrue(loadRes.isSuccess)
+
+            // First Seek automatically falls back from 00:00:31 to 0:00:31 and caches working strategy
+            val seek1 = transport.seekTo(31_000L)
+            assertTrue("Expected fallback seek to succeed: $seek1", seek1.isSuccess)
+
+            val seekCountBefore = seenActions.count { it == "Seek" }
+            val seek2 = transport.seekTo(41_000L)
+            assertTrue(seek2.isSuccess)
+            // Cached strategy hits on very first SOAP request
+            assertEquals(seekCountBefore + 1, seenActions.count { it == "Seek" })
+
+            // Pause succeeds via Vestel GetTransportInfo verification despite HTTP 500
+            val pauseRes = transport.pause()
+            assertTrue("Expected Vestel Pause verification to succeed: $pauseRes", pauseRes.isSuccess)
+
+            // Serialization invariant: soapMutex guarantees at most 1 concurrent SOAP request at all times
+            assertEquals(1, maxConcurrent.get())
+            // Duration stays sanitized to 23:17 (1_397_000 ms), never 388:03:20
+            assertTrue(updates.all { it.third <= 1_397_000L })
+        } finally {
+            transport.stopAndClose()
+            server.stop()
+        }
+    }
+
     private fun rawLoopbackGet(port: Int, path: String, extraHeaders: String = "") =
+        rawLoopbackRequest(port, "GET", path, extraHeaders)
+
+    private fun rawLoopbackRequest(port: Int, method: String, path: String, extraHeaders: String = "") =
         Socket("127.0.0.1", port).use { sock ->
             sock.soTimeout = 3_000
-            val req = "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n${extraHeaders}Connection: close\r\n\r\n"
+            val req = "$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n${extraHeaders}Connection: close\r\n\r\n"
             sock.getOutputStream().write(req.toByteArray(StandardCharsets.ISO_8859_1))
             sock.getOutputStream().flush()
             LanNetworkUtils.readHttpResponse(BufferedInputStream(sock.getInputStream()))

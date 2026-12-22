@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -551,12 +552,30 @@ fun ActiveCastRemoteOverlay(
                             fontSize = 13.sp,
                         )
                     }
+                } else if (!castState.commandFeedback.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.errorContainer.copy(alpha = 0.92f),
+                    ) {
+                        Text(
+                            text = castState.commandFeedback,
+                            color = cs.onErrorContainer,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
                 } else {
                     castState.statusHint?.let { hint ->
                         Text(
                             text = hint,
                             color = Color.White.copy(alpha = 0.72f),
                             fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }

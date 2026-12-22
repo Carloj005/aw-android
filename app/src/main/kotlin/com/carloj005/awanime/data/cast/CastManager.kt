@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Unified multi-protocol LAN TV Casting orchestrator supporting:
@@ -45,6 +46,8 @@ class CastManager(
     private val discoveredById = ConcurrentHashMap<String, CastDevice>()
     private var discoveryJob: Job? = null
     private var seekJob: Job? = null
+    private var volumeJob: Job? = null
+    private var commandFeedbackJob: Job? = null
     private var activeTransport: ActiveCastTransport? = null
     private var pendingPinTransport: AirPlayCastTransport? = null
     private var pendingPinMedia: CastMediaRequest? = null
@@ -55,6 +58,11 @@ class CastManager(
     private var seekHoldUntilMs: Long = 0L
     @Volatile
     private var seekTargetMs: Long = -1L
+    @Volatile
+    private var playPauseHoldUntilMs: Long = 0L
+    @Volatile
+    private var playPauseExpectedPlaying: Boolean? = null
+    private val playPauseSeq = AtomicLong(0L)
 
     private val nsdManager: NsdManager? by lazy {
         runCatching { appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
@@ -150,6 +158,7 @@ class CastManager(
                         durationMs = media.durationMs,
                         webCastUrl = url,
                         statusHint = "Apri $url nel browser della TV",
+                        commandFeedback = null,
                         errorMessage = null,
                     )
                 }
@@ -168,6 +177,7 @@ class CastManager(
                         playbackState = CastPlaybackState.CONNECTING,
                         positionMs = media.startPositionMs,
                         durationMs = media.durationMs,
+                        commandFeedback = null,
                         errorMessage = null,
                         statusHint = "Connessione a ${device.name}...",
                     )
@@ -340,6 +350,7 @@ class CastManager(
                         playbackState = CastPlaybackState.BUFFERING,
                         positionMs = media.startPositionMs,
                         durationMs = media.durationMs,
+                        commandFeedback = null,
                         errorMessage = null,
                     )
                 }
@@ -355,14 +366,29 @@ class CastManager(
     }
 
     fun togglePlayPause() {
+        val transport = activeTransport ?: return
+        val seq = playPauseSeq.incrementAndGet()
+        val prevState = _state.value.playbackState
+        val curPlaying = prevState == CastPlaybackState.PLAYING
+        val targetPlaying = !curPlaying
+        playPauseExpectedPlaying = targetPlaying
+        playPauseHoldUntilMs = System.currentTimeMillis() + 2_200L
+        _state.update {
+            it.copy(
+                playbackState = if (targetPlaying) CastPlaybackState.PLAYING else CastPlaybackState.PAUSED,
+                commandFeedback = null,
+            )
+        }
         scope.launch {
-            val transport = activeTransport ?: return@launch
-            val curPlaying = _state.value.isPlaying
             val res = if (curPlaying) transport.pause() else transport.play()
-            res.onSuccess {
-                _state.update {
-                    it.copy(playbackState = if (curPlaying) CastPlaybackState.PAUSED else CastPlaybackState.PLAYING)
+            res.onFailure { err ->
+                if (playPauseSeq.get() == seq) {
+                    playPauseExpectedPlaying = null
+                    playPauseHoldUntilMs = 0L
+                    _state.update { it.copy(playbackState = prevState) }
                 }
+                val actionLabel = if (curPlaying) "Pausa" else "Play"
+                showTransientCommandFeedback(formatRemoteCommandFailure(actionLabel, transport.device, err))
             }
         }
     }
@@ -380,6 +406,16 @@ class CastManager(
             if (debounceMs > 0L) delay(debounceMs)
             val transport = activeTransport ?: return@launch
             transport.seekTo(safeMs)
+                .onSuccess {
+                    if (_state.value.commandFeedback != null) {
+                        _state.update { it.copy(commandFeedback = null) }
+                    }
+                }
+                .onFailure { err ->
+                    seekHoldUntilMs = 0L
+                    seekTargetMs = -1L
+                    showTransientCommandFeedback(formatRemoteCommandFailure("Salto timeline", transport.device, err))
+                }
         }
     }
 
@@ -402,6 +438,16 @@ class CastManager(
             delay(200L)
             val transport = activeTransport ?: return@launch
             transport.seekTo(computedTarget)
+                .onSuccess {
+                    if (_state.value.commandFeedback != null) {
+                        _state.update { it.copy(commandFeedback = null) }
+                    }
+                }
+                .onFailure { err ->
+                    seekHoldUntilMs = 0L
+                    seekTargetMs = -1L
+                    showTransientCommandFeedback(formatRemoteCommandFailure("Salto timeline", transport.device, err))
+                }
         }
         return computedTarget
     }
@@ -409,8 +455,31 @@ class CastManager(
     fun setVolume(volume01: Float) {
         val clamped = volume01.coerceIn(0f, 1f)
         _state.update { it.copy(volume = clamped) }
-        scope.launch {
+        // Debounce slider drag frames so embedded Smart TV UPnP servers are never flooded with concurrent TCP sockets.
+        volumeJob?.cancel()
+        volumeJob = scope.launch {
+            delay(140L)
             activeTransport?.setVolume(clamped)
+        }
+    }
+
+    private fun showTransientCommandFeedback(message: String) {
+        commandFeedbackJob?.cancel()
+        _state.update { it.copy(commandFeedback = message) }
+        commandFeedbackJob = scope.launch {
+            delay(5_500L)
+            _state.update { cur ->
+                if (cur.commandFeedback == message) cur.copy(commandFeedback = null) else cur
+            }
+        }
+    }
+
+    private fun formatRemoteCommandFailure(actionLabel: String, device: CastDevice, err: Throwable): String {
+        val detail = err.message?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return if (device.protocol == CastProtocol.DLNA) {
+            "$actionLabel rifiutato dalla TV via DLNA$detail — usa telecomando TV o Browser Smart TV"
+        } else {
+            "$actionLabel non riuscito su ${device.name}$detail"
         }
     }
 
@@ -428,6 +497,7 @@ class CastManager(
                         playbackState = CastPlaybackState.IDLE,
                         webCastUrl = null,
                         statusHint = null,
+                        commandFeedback = null,
                         errorMessage = null,
                     )
                 }
@@ -438,8 +508,14 @@ class CastManager(
     private suspend fun disconnectInternal(keepServerRunning: Boolean) {
         seekJob?.cancel()
         seekJob = null
+        volumeJob?.cancel()
+        volumeJob = null
+        commandFeedbackJob?.cancel()
+        commandFeedbackJob = null
         seekHoldUntilMs = 0L
         seekTargetMs = -1L
+        playPauseHoldUntilMs = 0L
+        playPauseExpectedPlaying = null
         val existing = activeTransport
         activeTransport = null
         if (existing != null) {
@@ -470,18 +546,38 @@ class CastManager(
             seekHoldUntilMs = 0L
         }
         val acceptPos = !inSeekHold || nearTarget || playbackState == CastPlaybackState.ENDED
+
+        val expectedPlaying = playPauseExpectedPlaying
+        val inPlayPauseHold = expectedPlaying != null && now < playPauseHoldUntilMs
+        val stateMatchesExpected = expectedPlaying != null && (
+            (expectedPlaying && playbackState == CastPlaybackState.PLAYING) ||
+                (!expectedPlaying && playbackState == CastPlaybackState.PAUSED)
+            )
+        if (inPlayPauseHold && (stateMatchesExpected || playbackState == CastPlaybackState.ENDED)) {
+            playPauseHoldUntilMs = 0L
+            playPauseExpectedPlaying = null
+        }
+        val effectivePlaybackState = if (inPlayPauseHold && !stateMatchesExpected && playbackState != CastPlaybackState.ENDED) {
+            if (expectedPlaying == true) CastPlaybackState.PLAYING else CastPlaybackState.PAUSED
+        } else {
+            playbackState
+        }
+
         _state.update { cur ->
             if (cur.activeDevice == null) cur
-            else cur.copy(
-                playbackState = playbackState,
-                positionMs = if (acceptPos && (positionMs >= 0L || playbackState == CastPlaybackState.ENDED)) {
-                    positionMs
-                } else {
-                    cur.positionMs
-                },
-                durationMs = if (durationMs > 0L) durationMs else cur.durationMs,
-                volume = volume ?: cur.volume,
-            )
+            else {
+                val safeDuration = DlnaDiscovery.sanitizeDlnaDurationMs(durationMs, cur.durationMs)
+                cur.copy(
+                    playbackState = effectivePlaybackState,
+                    positionMs = if (acceptPos && (positionMs >= 0L || playbackState == CastPlaybackState.ENDED)) {
+                        positionMs
+                    } else {
+                        cur.positionMs
+                    },
+                    durationMs = if (safeDuration > 0L) safeDuration else cur.durationMs,
+                    volume = volume ?: cur.volume,
+                )
+            }
         }
     }
 
@@ -499,6 +595,7 @@ class CastManager(
                         activeDevice = null,
                         playbackState = if (reason != null) CastPlaybackState.ERROR else CastPlaybackState.IDLE,
                         errorMessage = reason,
+                        commandFeedback = null,
                         statusHint = null,
                     )
                 }

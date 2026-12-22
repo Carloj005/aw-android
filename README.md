@@ -4,6 +4,16 @@
 
 App Android nativa (Kotlin + Jetpack Compose + Material You 3 Expressive + Media3 ExoPlayer) basata sull'ecosistema `aw-cli`, aggiornata per il nuovo **AnimeUnity (`https://animeunity.cx`)**.
 
+## Novità v1.9.8 — Fix Comandi DLNA (Pausa, -10s/+10s, Seek) & Durata su Smart TV Telefunken / Vestel
+- **Fix Durata `388:03:20` (bug 1000x millisecondi) & Comandi Bloccati su TV Vestel/Telefunken (`DlnaCastEngine.kt`)**:
+  - Sanitizzazione di `TrackDuration` e `RelTime` in `DlnaDiscovery.parseDlnaTimeMs` / `sanitizeDlnaDurationMs` / `sanitizeDlnaPositionMs` per impedire che durate gonfiate di 1000x (`388:03:20` / `00:00:1397000`) corrompano barra di avanzamento, salti timeline e cronologia.
+  - Serializzazione completa di tutte le chiamate UPnP SOAP tramite `soapMutex` + sospensione temporanea del polling (`2s`) durante i comandi utente per evitare collisioni sui server HTTP embedded single-thread delle Smart TV.
+  - Negoziazione automatica di `Seek` con cache per sessione (`REL_TIME` `HH:MM:SS` → `H:MM:SS` → `ABS_TIME` → `HH:MM:SS.000` → `X_DLNA_REL_BYTE`), retry `Pause`/`Play` con verifica `GetTransportInfo`, supporto stato `PAUSED`, lettura volume iniziale `GetVolume` e risoluzione relativa di `controlURL`/`URLBase`.
+- **Server Media LAN & Metadati DIDL-Lite (`LocalCastMediaServer.kt`, `PlayerViewModel.kt`)**:
+  - Inseriti `duration` e `size` nei metadati `<res>` DIDL-Lite (`object.item.videoItem`) e fallback automatico `GET Range: bytes=0-0` quando il CDN rifiuta `HEAD` o omette `Content-Length`, sbloccando Pausa e Seek sulle Smart TV rigorose.
+- **Telecomando Cast Reattivo (`CastManager.kt`, `CastOverlays.kt`, `PlayerScreen.kt`)**:
+  - Debounce `140ms` sul cursore volume TV, guardia anti-sfarfallio Play/Pause (`playPauseHoldUntilMs`), disattivazione gesture player locale durante il casting e feedback non bloccante se la TV rifiuta un comando DLNA.
+
 ## Novità v1.9.7 — Countdown AniList Prossimo Episodio / Nuove Stagioni & Fix `12/12` Completati
 - **Fix stagioni concluse bloccate in `In visione` (`Models.kt`, `HistoryRepository.kt`, `AppViewModel.kt`)**:
   - `WatchHistoryEntry.isSeasonConcluded` chiude subito la stagione in `Completati` quando tutti gli episodi previsti (`totalEpisodes`, es. `12/12`) sono visti, anche se AnimeUnity mantiene momentaneamente `status = "In corso"`.

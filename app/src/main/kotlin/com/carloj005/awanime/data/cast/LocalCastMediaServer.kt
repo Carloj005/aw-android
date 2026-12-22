@@ -63,9 +63,16 @@ class LocalCastMediaServer(
     @Volatile
     private var activeMedia: CastMediaRequest? = null
 
+    data class UpstreamMediaMeta(
+        val contentLength: Long,
+        val contentType: String,
+        val acceptsRanges: Boolean,
+    )
+
     private val allowedUpstreamById = ConcurrentHashMap<Int, String>()
     private val upstreamIdByUrl = ConcurrentHashMap<String, Int>()
     private val rewrittenM3u8Cache = ConcurrentHashMap<String, Pair<Long, ByteArray>>()
+    private val upstreamMetaCache = ConcurrentHashMap<String, UpstreamMediaMeta>()
     private val nextUpstreamId = AtomicInteger(1)
 
     private val commandSeq = AtomicLong(0L)
@@ -115,6 +122,7 @@ class LocalCastMediaServer(
         allowedUpstreamById.clear()
         upstreamIdByUrl.clear()
         rewrittenM3u8Cache.clear()
+        upstreamMetaCache.clear()
         nextUpstreamId.set(1)
         pushWebCommand("reload", media.startPositionMs)
     }
@@ -131,6 +139,113 @@ class LocalCastMediaServer(
     fun mp4RelayUrl(): String = "${baseOrigin()}/s/$token/video.mp4"
     fun hlsRelayUrl(): String = "${baseOrigin()}/s/$token/master.m3u8"
     fun webReceiverUrl(): String = "${baseOrigin()}/tv/$shortCode"
+
+    /**
+     * Resolves the byte size of the currently active MP4 (instant for offline files, fast cached
+     * `HEAD` / `Range: bytes=0-0` probe for remote CDNs) so DLNA DIDL-Lite metadata and `HEAD`
+     * responses always advertise an accurate `Content-Length` to enable Pause & Seek on strict TVs.
+     */
+    fun probeActiveMp4SizeBytes(): Long? {
+        val media = activeMedia ?: return null
+        val localPath = media.localFilePath
+        if (!localPath.isNullOrBlank()) {
+            val f = File(localPath)
+            return if (f.exists() && f.isFile) f.length().takeIf { it > 0L } else null
+        }
+        val mp4Url = media.mp4Url?.takeIf { it.isNotBlank() } ?: return null
+        val ref = media.mp4Referer?.ifBlank { media.referer } ?: media.referer
+        return probeUpstreamMediaMeta(mp4Url, ref)?.contentLength?.takeIf { it > 0L }
+    }
+
+    internal fun probeUpstreamMediaMeta(
+        upstreamUrl: String,
+        referer: String = "https://vixcloud.cc/",
+        defaultContentType: String = "video/mp4",
+    ): UpstreamMediaMeta? {
+        if (!UrlSecurityPolicy.isTrustedMediaUrl(upstreamUrl)) return null
+        upstreamMetaCache[upstreamUrl]?.let { return it }
+
+        val probeClient = mediaHttpClient.newBuilder()
+            .callTimeout(3_500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val ref = referer.ifBlank { "https://vixcloud.cc/" }
+        val origin = ref.trimEnd('/')
+
+        // 1. Try fast HEAD first
+        val headMeta = runCatching {
+            val headReq = Request.Builder()
+                .url(upstreamUrl)
+                .head()
+                .header("User-Agent", AnimeUnityClient.USER_AGENT)
+                .header("Referer", ref)
+                .header("Origin", origin)
+                .build()
+            probeClient.newCall(headReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val len = resp.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: return@use null
+                val rawCt = resp.header("Content-Type")
+                val ct = if (rawCt.isNullOrBlank() || rawCt.contains("octet-stream", ignoreCase = true)) {
+                    defaultContentType
+                } else {
+                    rawCt
+                }
+                val ranges = resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) != false
+                UpstreamMediaMeta(contentLength = len, contentType = ct, acceptsRanges = ranges)
+            }
+        }.getOrNull()
+
+        if (headMeta != null) {
+            upstreamMetaCache[upstreamUrl] = headMeta
+            return headMeta
+        }
+
+        // 2. Fallback: GET Range: bytes=0-0 (handles CDNs that return 403/405 or omit Content-Length on HEAD)
+        val rangeMeta = runCatching {
+            val rangeReq = Request.Builder()
+                .url(upstreamUrl)
+                .header("User-Agent", AnimeUnityClient.USER_AGENT)
+                .header("Referer", ref)
+                .header("Origin", origin)
+                .header("Range", "bytes=0-0")
+                .build()
+            val call = probeClient.newCall(rangeReq)
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) return@use null
+                    val totalFromRange = parseTotalLengthFromContentRange(resp.header("Content-Range"))
+                    val len = totalFromRange
+                        ?: resp.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it > 1L }
+                        ?: return@use null
+                    val rawCt = resp.header("Content-Type")
+                    val ct = if (rawCt.isNullOrBlank() || rawCt.contains("octet-stream", ignoreCase = true)) {
+                        defaultContentType
+                    } else {
+                        rawCt
+                    }
+                    UpstreamMediaMeta(
+                        contentLength = len,
+                        contentType = ct,
+                        acceptsRanges = resp.code == 206 || totalFromRange != null,
+                    )
+                }
+            } finally {
+                runCatching { call.cancel() }
+            }
+        }.getOrNull()
+
+        if (rangeMeta != null) {
+            upstreamMetaCache[upstreamUrl] = rangeMeta
+        }
+        return rangeMeta
+    }
+
+    internal fun parseTotalLengthFromContentRange(contentRange: String?): Long? {
+        if (contentRange.isNullOrBlank()) return null
+        val slash = contentRange.lastIndexOf('/')
+        if (slash < 0) return null
+        val totalStr = contentRange.substring(slash + 1).trim()
+        return totalStr.toLongOrNull()?.takeIf { it > 0L }
+    }
 
     /**
      * Checks whether a remote stream URL can be fetched directly by Apple TV's AVPlayer
@@ -219,6 +334,7 @@ class LocalCastMediaServer(
         allowedUpstreamById.clear()
         upstreamIdByUrl.clear()
         rewrittenM3u8Cache.clear()
+        upstreamMetaCache.clear()
         activeMedia = null
         latestWebCommand = null
         onWebPlayerStatusReport = null
@@ -343,7 +459,32 @@ class LocalCastMediaServer(
         }
         val mp4Url = media.mp4Url
         if (!mp4Url.isNullOrBlank()) {
-            proxyUpstreamStream(output, mp4Url, rangeHeader, headOnly, defaultContentType = "video/mp4")
+            val mp4Ref = media.mp4Referer?.ifBlank { media.referer } ?: media.referer
+            if (headOnly) {
+                val meta = probeUpstreamMediaMeta(mp4Url, mp4Ref, defaultContentType = "video/mp4")
+                if (meta != null && meta.contentLength > 0L) {
+                    val head = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: ${meta.contentType}\r\n")
+                        append("Content-Length: ${meta.contentLength}\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        append(commonCorsAndDlnaHeaders())
+                        append("Connection: close\r\n\r\n")
+                    }
+                    output.write(head.toByteArray(StandardCharsets.ISO_8859_1))
+                    output.flush()
+                    return
+                }
+            }
+            proxyUpstreamStream(
+                output = output,
+                upstreamUrl = mp4Url,
+                rangeHeader = rangeHeader,
+                headOnly = headOnly,
+                defaultContentType = "video/mp4",
+                overrideOctetStream = true,
+                refererOverride = mp4Ref,
+            )
             return
         }
         writeSimpleResponse(output, 404, "Not Found", "text/plain", "No MP4 candidate".toByteArray())
@@ -552,12 +693,15 @@ class LocalCastMediaServer(
         headOnly: Boolean,
         defaultContentType: String = "video/mp2t",
         overrideOctetStream: Boolean = false,
+        refererOverride: String? = null,
     ) {
         if (!UrlSecurityPolicy.isTrustedMediaUrl(upstreamUrl)) {
             writeSimpleResponse(output, 403, "Forbidden", "text/plain", ByteArray(0))
             return
         }
-        val ref = activeMedia?.referer?.ifBlank { "https://vixcloud.cc/" } ?: "https://vixcloud.cc/"
+        val ref = refererOverride?.ifBlank { null }
+            ?: activeMedia?.referer?.ifBlank { "https://vixcloud.cc/" }
+            ?: "https://vixcloud.cc/"
         val reqBuilder = Request.Builder()
             .url(upstreamUrl)
             .header("User-Agent", AnimeUnityClient.USER_AGENT)
@@ -580,8 +724,13 @@ class LocalCastMediaServer(
                     else -> rawCt
                 }
                 val cl = resp.header("Content-Length")
+                    ?: if (resp.code == 200 && rangeHeader.isNullOrBlank()) {
+                        upstreamMetaCache[upstreamUrl]?.contentLength?.toString()
+                    } else {
+                        null
+                    }
                 val cr = resp.header("Content-Range")
-                val reason = if (resp.code == 206) "Partial Content" else "OK"
+                val reason = httpReasonPhrase(resp.code)
                 val head = buildString {
                     append("HTTP/1.1 ${resp.code} $reason\r\n")
                     append("Content-Type: $ct\r\n")
@@ -609,6 +758,20 @@ class LocalCastMediaServer(
             // Immediately abort upstream download when Apple TV/Smart TV drops the segment socket during rapid seeking
             runCatching { call.cancel() }
         }
+    }
+
+    private fun httpReasonPhrase(code: Int): String = when (code) {
+        200 -> "OK"
+        204 -> "No Content"
+        206 -> "Partial Content"
+        400 -> "Bad Request"
+        403 -> "Forbidden"
+        404 -> "Not Found"
+        405 -> "Method Not Allowed"
+        416 -> "Range Not Satisfiable"
+        502 -> "Bad Gateway"
+        503 -> "Service Unavailable"
+        else -> if (code in 200..299) "OK" else "Error"
     }
 
     private fun serveWebStatusJson(output: OutputStream) {

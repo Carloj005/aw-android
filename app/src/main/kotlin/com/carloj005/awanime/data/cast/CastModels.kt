@@ -17,6 +17,7 @@ data class CastDevice(
     val controlUrl: String? = null,
     val renderingControlUrl: String? = null,
     val serviceType: String? = null,
+    val renderingControlServiceType: String? = null,
     val requiresAuthHint: Boolean = false,
     val airplayFeatures: String? = null,
     val airplayFlags: Int = 0,
@@ -35,6 +36,7 @@ data class CastMediaRequest(
     val mp4Url: String? = null,
     val localFilePath: String? = null,
     val referer: String = "https://vixcloud.cc/",
+    val mp4Referer: String? = null,
     val startPositionMs: Long = 0L,
     val durationMs: Long = 0L,
 ) {
@@ -61,6 +63,7 @@ data class CastSessionUiState(
     val volume: Float = 0.7f,
     val webCastUrl: String? = null,
     val statusHint: String? = null,
+    val commandFeedback: String? = null,
     val errorMessage: String? = null,
     val pendingPinDevice: CastDevice? = null,
     val pendingPinPrompt: String? = null,

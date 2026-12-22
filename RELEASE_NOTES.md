@@ -3,6 +3,13 @@
 Questo file contiene le note mostrate agli utenti nel popup aggiornamenti in-app e sul sito web.
 Regole di stile: italiano semplice e chiaro per tutti, nessuna parola tecnica, nessun simbolo Markdown (`**`, `` ` ``, link), massimo 1-2 righe per punto, diviso in `✨ Novità` e `🛠️ Correzioni`.
 
+## v1.9.8
+
+🛠️ Correzioni
+• Risolto il blocco dei comandi dal telefono (pausa, play, -10s, +10s e barra del tempo) durante la trasmissione su Smart TV DLNA come Telefunken, Toshiba, Hitachi, Finlux e JVC: i comandi ora vengono inviati uno alla volta senza congestionare la TV, con fallback automatico del formato di salto.
+• Corretta la durata errata (come 388:03:20) mostrata su alcune Smart TV durante il casting, ripristinando il minutaggio reale, lo scorrimento sulla barra e il salvataggio dei progressi.
+• Migliorato lo streaming locale verso Smart TV con controllo corretto di durata e dimensione del video e avviso chiaro sul telecomando se una TV blocca un comando via DLNA.
+
 ## v1.9.7
 
 ✨ Novità

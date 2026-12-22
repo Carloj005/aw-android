@@ -249,14 +249,19 @@ class PlayerViewModel(
         }
     }
 
-    suspend fun resolveDirectMp4Url(request: PlayerLaunchRequest): String? {
-        val existingMp4 = _state.value.streamCandidates
+    suspend fun resolveDirectMp4Url(request: PlayerLaunchRequest): String? =
+        resolveDirectMp4Source(request)?.first
+
+    private suspend fun resolveDirectMp4Source(request: PlayerLaunchRequest): Pair<String, String>? {
+        val st = _state.value
+        val existingMp4 = st.streamCandidates
             .firstOrNull { !it.isHls && it.url.startsWith("https://", ignoreCase = true) }
             ?.url
-        if (!existingMp4.isNullOrBlank()) return existingMp4
+        if (!existingMp4.isNullOrBlank()) return existingMp4 to st.referer
         val ep = currentEpisode(request)
         return runCatchingCancellable {
-            client.resolveDirectDownload(request.anime.id, ep.videoId).url
+            val src = client.resolveDirectDownload(request.anime.id, ep.videoId)
+            src.url to src.referer
         }.getOrNull()
     }
 
@@ -332,8 +337,11 @@ class PlayerViewModel(
         var mp4Url = st.streamCandidates
             .firstOrNull { !it.isHls && it.url.startsWith("https://", ignoreCase = true) }
             ?.url
+        var mp4Referer: String? = st.referer
         if (localFile == null && mp4Url == null && needMp4Fallback) {
-            mp4Url = resolveDirectMp4Url(request)
+            val resolved = resolveDirectMp4Source(request)
+            mp4Url = resolved?.first
+            mp4Referer = resolved?.second ?: st.referer
         }
         return CastMediaRequest(
             title = request.anime.title,
@@ -343,6 +351,7 @@ class PlayerViewModel(
             mp4Url = mp4Url,
             localFilePath = localFile,
             referer = st.referer,
+            mp4Referer = mp4Referer,
             startPositionMs = startPositionMs.coerceAtLeast(0L),
             durationMs = durationMs.coerceAtLeast(0L),
         )

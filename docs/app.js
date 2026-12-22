@@ -1,12 +1,12 @@
 (() => {
   const REPO = "Carloj005/aw-android";
   const FALLBACK_RELEASE = {
-    tag_name: "v1.9.7",
-    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.7/AW-Anime-v1.9.7.apk",
-    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.7/AW-Anime-v1.9.7.apk.sha256",
+    tag_name: "v1.9.8",
+    apk_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.8/AW-Anime-v1.9.8.apk",
+    sha_url: "https://github.com/Carloj005/aw-android/releases/download/v1.9.8/AW-Anime-v1.9.8.apk.sha256",
     size_mb: "4.7 MB",
     date: "Ultima release",
-    notes: "Countdown live AniList per prossimo episodio e nuove stagioni annunciate (in scheda e Libreria) + fix stagioni 12/12 completate che restavano in In visione.",
+    notes: "Fix comandi telecomando DLNA (pausa, -10s/+10s, barra del tempo) e durata errata 388:03:20 su Smart TV Telefunken, Toshiba, Hitachi, Finlux e JVC.",
   };
 
   // 1. Theme toggle (Dark / Light Material You)
